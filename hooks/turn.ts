@@ -66,6 +66,17 @@ export async function adapterOf(w: World, $: Engine, agentId: string): Promise<A
   return adapter
 }
 
+// The agent's record as a step reads it: while a resume of it is under way, that resume's terms (its mode
+// and handback), which the record takes only once the spawn is accepted. Everything else is the record's
+// own, read live, so a session saved mid-run is seen.
+export function withResume(w: World, agentId: string, record: AgentRecord): AgentRecord {
+  const terms = w.resuming.get(agentId)?.at(-1)?.terms
+  if (terms === undefined) return record
+  return new Proxy(record, {
+    get: (target, key) => (Object.hasOwn(terms, key) ? terms[key as keyof typeof terms] : target[key as keyof AgentRecord]),
+  })
+}
+
 // Waits for the spawns under way, at most SPAWN_WAIT_MS: a spawn that never returns leaves the guess.
 const SPAWN_WAIT_MS = 5000
 async function settled($: Engine, starting: ReadonlySet<Promise<void>>): Promise<void> {
@@ -189,8 +200,9 @@ export async function* turnStep(w: World, $: Engine, e: Step, next: Parameters<S
   const agentId = e.agentId
   if (agentId === undefined) return yield* next(e)
   const adapter = await adapterOf(w, $, agentId)
-  const record = w.records.get(agentId)
-  if (adapter === undefined || record === undefined) return yield* next(e)
+  const kept = w.records.get(agentId)
+  if (adapter === undefined || kept === undefined) return yield* next(e)
+  const record = withResume(w, agentId, kept)
   if (record.nested) {
     // One another process spawned has no parent run here: its saved answer or the cut-off, never a new run
     // of the harness on the nested agent's prompt.
@@ -315,13 +327,13 @@ async function begin(
   const anyway = record.rebuilt
     ? `fleet has no record of the permission mode this agent was spawned with, so it runs read-only. Start a new agent to run it with your current mode.`
     : 'To run it anyway, start a new agent with `tools: write`, outside plan mode; or ask a harness that can enforce read-only.'
-  // Plan mode is read-only whatever tools line the prompt carries. A per-message harness runs this
-  // message's own tools line, else its read-only value.
+  // Plan mode is read-only whatever tools line the prompt carries. A per-message harness runs what every
+  // message of this turn allows, each by its own tools line: the strictest of them.
   const chosen: Choice =
     mode === 'plan'
       ? { ...merged, tools: readOnlyTools(adapter) }
       : perMessage
-        ? { ...merged, tools: asked.tools ?? adapter.toolsPerMessage }
+        ? { ...merged, tools: messagesTools(adapter, turn.parts ?? [turn.prompt]) }
         : merged
   const project = chosen.tools === 'read' ? adapter.projectConfig : undefined
   const ownHome = project?.own ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined
@@ -367,6 +379,16 @@ async function begin(
   }
 }
 
+// The tools a run of these messages gets, for a harness whose tools line holds for its own message: the
+// write value only when every message's own tools line names it, else the read-only value. Messages that
+// reach the harness as one are held to the strictest of them, as the gate holds a batch.
+export function messagesTools(adapter: Adapter, messages: readonly string[]): string {
+  const readOnly = adapter.toolsPerMessage ?? readOnlyTools(adapter)
+  if (messages.length === 0) return readOnly
+  const each = messages.map((message) => promptOf(message, adapter).tools ?? readOnly)
+  return each.every((tools) => tools === each[0]) ? (each[0] ?? readOnly) : readOnly
+}
+
 // What one run needs, settled before it starts.
 type Drive = {
   adapter: Adapter
@@ -386,6 +408,7 @@ type Drive = {
 async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<TurnStepChunk | Mark, TurnStepResult> {
   const { adapter, e, turn, agentId, record, chosen, mode, installed, guard, signal } = d
   let prompt = d.prompt
+  let choice = chosen
   let block = 0
   let result: RunResult
   const models = chosen.model ? await cachedModels($, adapter) : []
@@ -397,7 +420,7 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
     const inbox = await openInbox($, adapter.name, agentId, w.inboxes)
     result = yield* run(w, adapter, $, {
       agentId,
-      choice: chosen,
+      choice,
       prompt,
       signal,
       inbox,
@@ -417,6 +440,13 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
     if (signal.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
     prompt = result.next
     block = result.block
+    // An interrupt's run is its messages' own: a harness whose tools line holds for one message gets what
+    // those messages allow, never the run it replaced; plan mode stays read-only.
+    if (adapter.toolsPerMessage !== undefined)
+      choice = {
+        ...chosen,
+        tools: mode === 'plan' ? readOnlyTools(adapter) : messagesTools(adapter, result.nextParts ?? [result.next]),
+      }
   }
   if (result.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
   // The run has answered: a transcript that cannot be read must not cost the answer.

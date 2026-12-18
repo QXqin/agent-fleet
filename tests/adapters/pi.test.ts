@@ -1,6 +1,6 @@
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 import { pi } from '../../hooks/adapters/pi'
-import { arrange, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
+import { arrange, gateLoads, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
 
@@ -53,9 +53,11 @@ const CAPTURED = [
 ]
 
 const INBOX = '/home/u/.claude/agent-fleet/inbox/pi-a1.jsonl'
-const EXTENSION = ['-e', `${ROOT}/pi-extension/inbox.ts`]
+const EXTENSION = ['-e', `${ROOT}/pi-extension/gate.ts`, '-e', `${ROOT}/pi-extension/inbox.ts`]
 const SESSION = ['--session-id', 'pi-a1']
-const READ_ONLY = ['--tools', 'read,grep,find,ls', '-na', '--no-mcp']
+// A run that starts read-only loads no project .pi resources and no MCP servers; the gate holds its tools.
+const READ_ONLY = ['-na', '--no-mcp']
+const GATE_FILE = expect.stringMatching(/[\\/]\.claude[\\/]agent-fleet[\\/]gate[\\/]pi-a1-[0-9a-f]{12}\.key$/)
 const ANSWER = [
   { type: 'session', version: 3, id: 'pi-a1', cwd: CWD },
   { type: 'message_start', message: { role: 'assistant', provider: 'google', model: 'gemini-2.5-flash' } },
@@ -78,17 +80,20 @@ test('a prompt starting with @ reaches pi as the message, not as a file argument
   await run($)
   // No tools line: pi's reading tools only.
   expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION, ...READ_ONLY])
-  expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX })
+  expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX, FLEET_PI_GATE: GATE_FILE })
   expect(spawns[0]?.input).toBe('@README.md summarise this')
 })
 
-// What pi does with these flags is pi's: the contact check (scripts/contacts-check.mjs) runs them against the installed pi.
-test('a tools: write message starts pi with no --tools, -na or --no-mcp flag', async ($, on) => {
+// What the gate does with the marker is the gate's (pi-extension/test/gate.test.mjs); the contact check runs
+// these flags against the installed pi.
+test('a tools: write message reaches pi under its gate with a write marker, and loads its project resources', async ($, on) => {
   const spawns: Spawn[] = []
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
   await run($)
   expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION])
+  expect(isMarked(spawns[0]?.input)).toBe(true)
+  expect(spawns[0]?.input?.split('\n').slice(1).join('\n')).toBe('go')
 })
 
 test("pi's answer sums every model call's tokens, and Claude Code still reads the last call's", async ($, on) => {
@@ -118,13 +123,14 @@ test('the answer ends with the model pi reports', async ($, on) => {
   )
 })
 
-test("a read-only run gets pi's reading tools only, without the project's .pi resources or MCP servers", async ($, on) => {
+test("a read-only message reaches pi with no write marker, and without the project's .pi resources or MCP servers", async ($, on) => {
   const spawns: Spawn[] = []
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: read\nmodel: google/gemini-2.5-flash\nthinking: high\ngo' })
   await run($)
   const flags = [...SESSION, '--model', 'google/gemini-2.5-flash', ...READ_ONLY]
   expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...flags, '--thinking', 'high'])
+  expect(isMarked(spawns[0]?.input)).toBe(false)
 })
 
 test('plan mode runs pi read-only whatever the tools line says', async ($, on) => {
@@ -133,6 +139,41 @@ test('plan mode runs pi read-only whatever the tools line says', async ($, on) =
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
   await run($)
   expect(spawns[0]?.argv.slice(-READ_ONLY.length)).toEqual(READ_ONLY)
+  expect(isMarked(spawns[0]?.input)).toBe(false)
+})
+
+test('pi whose gate does not report itself loaded is stopped before it answers, and the answer says why', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrangePi(on, spawns)
+  gateLoads(on, false)
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
+  const { result } = await run($)
+  expect(spawns).toHaveLength(1)
+  expect(result.answer).toContain(
+    "pi did not run: fleet's gate, which holds each pi message to read-only unless it says tools: write, did not report itself loaded",
+  )
+  expect(result.answer).not.toContain('all done')
+})
+
+test('pi that exits because its gate did not load says so, not that pi exited', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(
+    on,
+    spawns,
+    [
+      {
+        stream: 'stderr',
+        text: 'Error: Failed to load extension "/x/pi-extension/gate.ts": Extension path does not exist: /x/pi-extension/gate.ts\n',
+      },
+    ],
+    1,
+  )
+  store.seed('a1', { harness: 'pi' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const { result } = await run($)
+  expect(result.answer).toContain(
+    'pi did not run: fleet\'s gate, which holds each pi message to read-only unless it says tools: write, did not load (Failed to load extension "/x/pi-extension/gate.ts"',
+  )
 })
 
 test('the session registers an agent type for each harness on PATH', async ($, on) => {
@@ -303,7 +344,9 @@ test("pi gets the agent's name in FLEET_AGENT_NAME on each turn and when the age
   await $.agent.spawn({ ...PI_SPAWN, tool_use_id: 'toolu_pi_resume', prompt: 'more', resume: { agentId: 'a1' } })
   await $.turn.start({ turnId: 't3', agentId: 'a1', text: 'more' })
   await run($, { ...STEP, turnId: 't3', messageCount: 3 })
-  expect(spawns.map((s) => s.env)).toEqual([0, 1, 2].map(() => ({ PI_INBOX: INBOX, FLEET_AGENT_NAME: 'worker-a' })))
+  expect(spawns.map((s) => s.env)).toEqual(
+    [0, 1, 2].map(() => ({ PI_INBOX: INBOX, FLEET_PI_GATE: GATE_FILE, FLEET_AGENT_NAME: 'worker-a' })),
+  )
 })
 
 test('pi started for an agent with no name and no model gets neither FLEET_AGENT_NAME nor FLEET_AGENT_MODEL', async ($, on) => {
@@ -313,5 +356,5 @@ test('pi started for an agent with no name and no model gets neither FLEET_AGENT
   await $.agent.spawn(PI_SPAWN)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await run($)
-  expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX })
+  expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX, FLEET_PI_GATE: GATE_FILE })
 })

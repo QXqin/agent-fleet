@@ -1,10 +1,25 @@
 import type { EngineInterface, MatchedHook } from 'claude-code'
 import { unhidden } from './acp/text'
-import type { Ask } from './adapter'
+import type { Ask, PromptAdapter } from './adapter'
+import { type Gate, writeMarker } from './gate'
+import { promptOf } from './prompt'
 import type { World } from './world'
 
-// interrupt: what an `interrupt:` message asked for; the harness aborts its step, and the core runs it next.
-export type Inbox = { name: string; path: string; lines: string[]; interrupt?: string }
+// lines: what the inbox file holds. steers and interrupts: each message as it was sent, in order, for a
+// run an interrupt restarts. interrupt: what the `interrupt:` messages asked for, joined; the harness aborts
+// its step, and the core runs it next. gate: the running harness's gate (hooks/gate.ts), so a steer whose
+// own tools line says write, outside plan mode, gets a marker and any other is read-only. writing: the
+// inbox's writes in the order their messages came.
+export type Inbox = {
+  name: string
+  path: string
+  lines: string[]
+  steers: string[]
+  interrupts: string[]
+  interrupt?: string
+  gate?: Pick<Gate, 'key'> & { readonly plan: boolean; readonly adapter: PromptAdapter }
+  writing?: Promise<void>
+}
 
 const INTERRUPT = /^interrupt:[ \t]*/i
 
@@ -22,7 +37,7 @@ export async function openInbox(
   // folder and write steers or a symlink (fs.write follows links). No usable home: no steering.
   const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
   if (!home) return undefined
-  const inbox: Inbox = { name, path: `${home}/.claude/agent-fleet/inbox/${name}-${agentId}.jsonl`, lines: [] }
+  const inbox: Inbox = { name, path: `${home}/.claude/agent-fleet/inbox/${name}-${agentId}.jsonl`, lines: [], steers: [], interrupts: [] }
   const opened = await $.fs.write(inbox.path, '').then(
     () => true,
     () => false,
@@ -42,13 +57,11 @@ export async function closeInbox(
   await $.fs.write(inbox.path, '').catch(() => {})
 }
 
-// Steers are JSON strings; an interrupt line is an object the harness acts on, never a message it reports.
+// The steers the harness had not taken, as they were sent: an interrupt line is an object the harness
+// acts on, never a message it reports.
 export function undeliveredSteers(inbox: Inbox | undefined, steered: number): string[] {
-  const steers = (inbox?.lines ?? [])
-    .map((line) => JSON.parse(line) as unknown)
-    .filter((value): value is string => typeof value === 'string')
   // The first user message the harness reports is the prompt; each later one is a steer it took.
-  return steers.slice(Math.max(0, steered - 1))
+  return (inbox?.steers ?? []).slice(Math.max(0, steered - 1))
 }
 
 export function undeliveredNotice(inbox: Inbox | undefined, steered: number, name: string): string | undefined {
@@ -77,13 +90,25 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
 // message runs next. True for an interrupt.
 export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean> {
   const asked = INTERRUPT.test(message) ? message.replace(INTERRUPT, '') : undefined
-  const lines = [...inbox.lines, JSON.stringify(asked === undefined ? message : { interrupt: asked })]
-  // Taken before the write: a typed message and a SendMessage at once would otherwise drop one another.
-  inbox.lines = lines
-  await $.fs.write(inbox.path, lines.map((line) => `${line}\n`).join(''))
-  if (asked === undefined) return false
-  inbox.interrupt = inbox.interrupt === undefined ? asked : `${inbox.interrupt}\n\n${asked}`
-  return true
+  if (asked !== undefined) {
+    inbox.interrupts.push(asked)
+    inbox.interrupt = inbox.interrupt === undefined ? asked : `${inbox.interrupt}\n\n${asked}`
+  } else inbox.steers.push(message)
+  // One write at a time, in the order the messages came: a marker takes a moment to make.
+  const done = (inbox.writing ?? Promise.resolve()).then(async () => {
+    const gate = inbox.gate
+    // An interrupt carries no marker: the harness stops, and the core runs it next under a new gate.
+    const marked =
+      asked === undefined && gate !== undefined && !gate.plan && promptOf(message, gate.adapter).tools === 'write'
+        ? `${await writeMarker(gate)}\n${message}`
+        : message
+    // Taken before the write: a typed message and a SendMessage at once would otherwise drop one another.
+    inbox.lines = [...inbox.lines, JSON.stringify(asked === undefined ? marked : { interrupt: asked })]
+    await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join(''))
+  })
+  inbox.writing = done.catch(() => undefined)
+  await done
+  return asked !== undefined
 }
 
 // What the person typed into an agent's view while it ran, from the attachment Claude Code delivers at

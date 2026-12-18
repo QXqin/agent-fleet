@@ -11,6 +11,7 @@ import {
   ENTRY,
   ENV,
   expectCodexSpawn,
+  isMarked,
   lines,
   NODE,
   onRead,
@@ -101,7 +102,7 @@ test('a first message to a pi agent with no tools line runs read-only, and store
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await run($)
   expect(spawns).toHaveLength(1)
-  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls -na --no-mcp')
+  expect(isMarked(spawns[0]?.input)).toBe(false)
   expect(store.record('a1')?.choice?.tools).toBeUndefined()
 })
 
@@ -111,15 +112,15 @@ test("a pi message gets pi's default tools only with its own tools: write; the n
   store.seed('a1', { harness: 'pi' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
   await run($)
-  expect(spawns[0]?.argv).not.toContain('--tools')
+  expect(isMarked(spawns[0]?.input)).toBe(true)
   expect(store.record('a1')?.choice?.tools).toBeUndefined()
   await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'and the docs' })
   await run($, { ...STEP, turnId: 't2', messageCount: 2 })
   expect(spawns).toHaveLength(2)
-  expect(spawns[1]?.argv.join(' ')).toContain('--tools read,grep,find,ls -na --no-mcp')
+  expect(isMarked(spawns[1]?.input)).toBe(false)
   await $.turn.start({ turnId: 't3', agentId: 'a1', text: 'tools: write\nnow fix it' })
   await run($, { ...STEP, turnId: 't3', messageCount: 3 })
-  expect(spawns[2]?.argv).not.toContain('--tools')
+  expect(isMarked(spawns[2]?.input)).toBe(true)
 })
 
 test('a pi tools: write in plan mode is neither run nor kept: the agent resumed outside plan mode is read-only', async ($, on) => {
@@ -129,7 +130,7 @@ test('a pi tools: write in plan mode is neither run nor kept: the agent resumed 
   on('agent.spawn', () => ({ model: 'haiku', agentId: 'a1' }))
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
   await run($)
-  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls')
+  expect(isMarked(spawns[0]?.input)).toBe(false)
   expect(store.record('a1')?.choice?.tools).toBeUndefined()
   // Resumed in the default mode: the resume's spawn sets the agent's mode.
   await $.agent.spawn({
@@ -147,7 +148,7 @@ test('a pi tools: write in plan mode is neither run nor kept: the agent resumed 
   expect(store.record('a1')?.mode).toBe('default')
   await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'go on' })
   await run($, { ...STEP, turnId: 't2', messageCount: 2 })
-  expect(spawns[1]?.argv.join(' ')).toContain('--tools read,grep,find,ls')
+  expect(isMarked(spawns[1]?.input)).toBe(false)
 })
 
 test('a pi tools choice an earlier release stored is ignored: the message runs read-only', async ($, on) => {
@@ -156,7 +157,7 @@ test('a pi tools choice an earlier release stored is ignored: the message runs r
   store.seed('a1', { harness: 'pi', choice: { tools: 'write' } })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await run($)
-  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls')
+  expect(isMarked(spawns[0]?.input)).toBe(false)
   expect(store.record('a1')?.choice?.tools).toBeUndefined()
 })
 
@@ -166,7 +167,7 @@ test('a pi follow-up whose agent has no tools choice stays read-only', async ($,
   store.seed('a1', { harness: 'pi', session: 'pi-a1' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go on' })
   await run($)
-  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls')
+  expect(isMarked(spawns[0]?.input)).toBe(false)
 })
 
 test('a tools line on the first message is stored, and its follow-up needs none', async ($, on) => {
@@ -621,8 +622,8 @@ test('a CRLF tools: write reaches pi as writable, and the task without the line'
   store.seed('a1', { harness: 'pi' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\r\ngo' })
   await run($)
-  expect(spawns[0]?.argv).not.toContain('--tools')
-  expect(taskOf(spawns[0]?.input)).toBe('go')
+  expect(isMarked(spawns[0]?.input)).toBe(true)
+  expect(spawns[0]?.input?.split('\n').slice(1).join('\n')).toBe('go')
 })
 
 test('a brief line takes a Windows drive path, with either slash, and refuses a drive-relative one', () => {

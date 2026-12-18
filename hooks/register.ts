@@ -12,7 +12,7 @@ import { defaultModel, modelOf, promptOf } from './prompt'
 import { createRecord, recordOf, updateRecord } from './record'
 import { sendMessage, steer, typed } from './steer'
 import { adapterOf, turnStep } from './turn'
-import type { World } from './world'
+import type { Resuming, World } from './world'
 
 // Only harnesses installed at session start get an agent type: each description rides on every request.
 async function onPath($: Pick<EngineInterface, 'env' | 'fs'>, bin: string): Promise<boolean> {
@@ -46,14 +46,21 @@ function fromCoordinator(text: string): string | undefined {
 const OPEN = '<teammate-message'
 const CLOSE = '</teammate-message>'
 export function unwrapped(text: string): string {
+  return messagesOf(text)?.join('\n\n') ?? text
+}
+
+// The messages a delivery holds, each as sent: the coordinator's one, or each envelope's; undefined when the
+// text is none of these, and is the message itself. Kept apart so a harness whose tools line holds for its
+// own message can read each one's line (hooks/turn.ts messagesTools).
+export function messagesOf(text: string): string[] | undefined {
   const sent = fromCoordinator(text)
-  if (sent !== undefined) return sent
+  if (sent !== undefined) return [sent]
   const inner: string[] = []
   let at = 0
   for (;;) {
     while (at < text.length && /\s/.test(text[at] as string)) at += 1
     if (at === text.length) break
-    if (!text.startsWith(OPEN, at) || !/[\s>]/.test(text[at + OPEN.length] ?? '')) return text
+    if (!text.startsWith(OPEN, at) || !/[\s>]/.test(text[at + OPEN.length] ?? '')) return undefined
     // The opening tag ends at the first > outside quotes.
     let quote = ''
     let end = at + OPEN.length
@@ -64,7 +71,7 @@ export function unwrapped(text: string): string {
       else if (c === '>') break
     }
     const close = text.indexOf(CLOSE, end + 1)
-    if (end >= text.length || close < 0) return text
+    if (end >= text.length || close < 0) return undefined
     inner.push(
       text
         .slice(end + 1, close)
@@ -73,7 +80,7 @@ export function unwrapped(text: string): string {
     )
     at = close + CLOSE.length
   }
-  return inner.length > 0 ? inner.join('\n\n') : text
+  return inner.length > 0 ? inner : undefined
 }
 
 // The tool of the server plugin.json declares as `step`, named as Claude Code names a plugin's server.
@@ -151,6 +158,9 @@ export const register: Register = (on, options) => {
     inboxes: new Map(),
     activity: new Map(),
     rows: new Map(),
+    resuming: new Map(),
+    resumes: 0,
+    turnStarts: new Map(),
     channels: new Map(),
     nested: new Map(),
     spawns: new Map(),
@@ -267,27 +277,31 @@ export const register: Register = (on, options) => {
     })
     if (adapter) world.starting.add(writing)
     // A resume names its agent before it starts: the agent's first step can run before next returns, and
-    // its record must already carry this spawn's mode, not the one the agent last ran with. Written in
-    // memory before next, so no step of the resumed run can read the old mode.
+    // must read this spawn's mode, not the one the agent last ran with. Held beside the record until the
+    // spawn is accepted, so a resume that is denied or fails leaves the record as it was; overlapping
+    // resumes each hold their own, and a step reads the newest.
     const resumed = adapter && e.resume ? e.resume.agentId : undefined
-    if (adapter && resumed !== undefined) {
-      const kept = await recordOf(world, $, resumed)
-      if (kept !== undefined && !kept.rebuilt)
-        await updateRecord(world, $, resumed, { harness: adapter.name, handback: handsBack(e), mode: e.permissionMode ?? 'default' })
+    const terms = adapter ? { harness: adapter.name, handback: handsBack(e), mode: e.permissionMode ?? 'default' } : undefined
+    let pending: Resuming | undefined
+    if (resumed !== undefined && terms !== undefined) {
+      world.resumes += 1
+      pending = { gen: world.resumes, terms }
+      world.resuming.set(resumed, [...(world.resuming.get(resumed) ?? []), pending])
     }
+    // A turn of this agent that starts before next returns has its prompt already: no seed for a later one.
+    const turnsBefore = resumed === undefined ? 0 : (world.turnStarts.get(resumed) ?? 0)
     try {
       const started = await next(
         adapter && choice
           ? { ...e, model: choice.model ?? adapter.name, ...(shown ? { description: `${e.description} · ${shown}` } : {}) }
           : e,
       )
-      if (started.agentId && adapter) {
-        world.seeds.set(started.agentId, e.prompt)
+      if (started.agentId && adapter && terms) {
+        if ((world.turnStarts.get(started.agentId) ?? 0) === turnsBefore) world.seeds.set(started.agentId, e.prompt)
         // agent.list may lag the first step, so the harness is learned at the spawn. mode: what the person
         // allows Claude itself, which a harness maps to its own modes.
         // A resume, or a teammate brought back, is the same agent: its session, choice and answer stay, and only
         // the spawn's terms are new.
-        const terms = { harness: adapter.name, handback: handsBack(e), mode: e.permissionMode ?? 'default' }
         const kept = await recordOf(world, $, started.agentId)
         if (kept !== undefined && !kept.rebuilt)
           await updateRecord(world, $, started.agentId, {
@@ -299,6 +313,12 @@ export const register: Register = (on, options) => {
       }
       return started
     } finally {
+      // Accepted, the record now has the resume's terms; denied or failed, it never took them.
+      if (resumed !== undefined && pending !== undefined) {
+        const left = (world.resuming.get(resumed) ?? []).filter((entry) => entry !== pending)
+        if (left.length > 0) world.resuming.set(resumed, left)
+        else world.resuming.delete(resumed)
+      }
       world.starting.delete(writing)
       written()
     }
@@ -311,9 +331,11 @@ export const register: Register = (on, options) => {
         world.turns.set(e.turnId, { prompt: '', wake: true })
         return next(e)
       }
-      const prompt = unwrapped(rest ?? e.text) || world.seeds.get(e.agentId)
+      world.turnStarts.set(e.agentId, (world.turnStarts.get(e.agentId) ?? 0) + 1)
+      const parts = messagesOf(rest ?? e.text)
+      const prompt = (parts ? parts.join('\n\n') : (rest ?? e.text)) || world.seeds.get(e.agentId)
       world.seeds.delete(e.agentId)
-      if (prompt) world.turns.set(e.turnId, { prompt })
+      if (prompt) world.turns.set(e.turnId, { prompt, ...(parts && parts.length > 1 ? { parts } : {}) })
     }
     return next(e)
   })

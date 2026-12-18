@@ -1,5 +1,6 @@
 import type { AgentInfo, SessionMessage, TurnStepChunk } from 'claude-code'
 import { expect, mock, type TestBody } from 'claude-code/testing'
+import { readyProof } from '../hooks/gate'
 import type { AgentRecord } from '../hooks/record'
 import { WORKER_NOTE_BREAK } from '../hooks/turn'
 import type { World } from '../hooks/world'
@@ -48,8 +49,13 @@ const otherReads = new WeakMap<object, Read>()
 // A test's own file reads, beside the pin file that pinRead answers.
 export const onRead = (on: TestOn, read: Read) => void otherReads.set(on, read)
 // Answers the pin file; every other path goes to onRead's reader, else to the next hook.
+// A gate key file reads as its gate left it (see bottom).
 export const pinRead = (on: TestOn) =>
-  on('fs.read', (_, e, next) => (e.path.endsWith(PIN_PATH) ? { value: PIN_FILE } : (otherReads.get(on)?.(e.path) ?? next(e))))
+  on('fs.read', async (_, e, next) => {
+    const key = gateKeys.get(on)?.get(e.path)
+    if (key !== undefined) return { value: gateLoaded.get(on) === false ? `${key}\n` : `ready ${await readyProof(key)}\n` }
+    return e.path.endsWith(PIN_PATH) ? { value: PIN_FILE } : (otherReads.get(on)?.(e.path) ?? next(e))
+  })
 type Stat = (path: string) => { value: { kind: 'file' | 'dir'; size: number; mtimeMs: number; isLink: boolean } } | undefined
 const otherStats = new WeakMap<object, Stat>()
 // A test's own stats, beside the ones bottom() answers; a path it gives no answer for goes to the next hook.
@@ -107,12 +113,26 @@ export function expectCodexSpawn(spawn: Spawn | undefined, root: string) {
 
 export const ENV = { TMPDIR: '/tmp', HOME: '/home/u' }
 
+// pi's gate as fleet sees it from outside: a key file fleet writes, which the gate, once loaded,
+// overwrites with its ready proof. gateLoads(on, false): a pi run whose gate never loads. What the gate
+// itself does with messages and tool calls is tested on the gate (pi-extension/test/gate.test.mjs).
+const GATE_KEY = /[\\/]gate[\\/][^\\/]+\.key$/
+const gateLoaded = new WeakMap<object, boolean>()
+const gateKeys = new WeakMap<object, Map<string, string>>()
+export const gateLoads = (on: TestOn, loads: boolean) => void gateLoaded.set(on, loads)
+// The marker fleet put on a prompt or a steer, or undefined: the gate checks the mac.
+export const MARKED = /^fleet-gate: write [0-9a-f]{32} [0-9a-f]{64}\n/
+export const isMarked = (text: string | undefined) => MARKED.test(text ?? '')
+
 export function bottom(on: TestOn, writes?: Write[] | 'reject', env: Record<string, string> = ENV, version = NODE.stdout) {
   mock.env(on, env)
   on('agent.list', () => ({ value: [AGENT] }))
+  const gates = new Map<string, string>()
+  gateKeys.set(on, gates)
   on('fs.write', (_, e) => {
     if (writes === 'reject') throw new Error('EROFS')
     writes?.push({ path: e.path, text: e.text })
+    if (GATE_KEY.test(e.path)) gates.set(e.path, e.text.trim())
     return { value: undefined }
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -213,6 +233,9 @@ export function testWorld(given: Partial<World> = {}): World {
     turns: new Map(),
     seeds: new Map(),
     starting: new Set(),
+    resuming: new Map(),
+    resumes: 0,
+    turnStarts: new Map(),
     records: new Map(),
     installs: new Map(),
     others: new Set(),

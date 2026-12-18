@@ -13,6 +13,7 @@ import {
   ENV,
   expectCodexSpawn,
   hang,
+  isMarked,
   lines,
   NODE,
   node,
@@ -948,6 +949,120 @@ test('a resumed agent moved to plan mode runs its first step read-only, even whe
   })
   await (first as Promise<{ result: TurnStepResult }>)
   expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'read-only', RELAY_POLICY: 'deny' })
+})
+
+// A resume whose spawn is denied, or fails, never ran: the agent keeps the mode it had, for both harnesses.
+for (const harness of ['codex', 'pi'] as const)
+  for (const outcome of ['denied', 'thrown'] as const)
+    test(`a ${harness} resume in the default mode that is ${outcome} leaves a plan-mode agent in plan mode, in memory and stored`, async ($, on) => {
+      const spawns: Spawn[] = []
+      mock.env(on, ENV)
+      codexReady(on)
+      const store = agentStore(on, { a1: { harness, mode: 'plan', session: SID } })
+      on('turn.start', (_, e) => ({ turnId: e.turnId }))
+      on('session.messages', () => ({ value: [] }))
+      on('fs.write', () => ({ value: undefined }))
+      on('process.spawn', async function* (_, e) {
+        spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+        yield* split(lines)
+        return { value: { code: 0, signal: null } }
+      })
+      on('agent.spawn', async () => {
+        if (outcome === 'thrown') throw new Error('the engine could not start it')
+        return { deny: 'busy' }
+      })
+      const resume = $.agent.spawn({
+        tool_use_id: 'toolu_resume',
+        subagentType: `fleet:${harness}`,
+        prompt: 'now write it',
+        description: 'd',
+        provider: { plugin: 'engine', tier: 'core' },
+        parentModel: 'haiku',
+        permissionMode: 'default',
+        background: true,
+        fork: false,
+        resume: { agentId: 'a1' },
+      })
+      await resume.catch(() => undefined)
+      expect(store.record('a1')?.mode).toBe('plan')
+      await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'tools: write\ngo' })
+      await run($, { ...STEP, turnId: 't2', messageCount: 3 })
+      if (harness === 'codex') expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'read-only', RELAY_POLICY: 'deny' })
+      else expect(isMarked(spawns[0]?.input)).toBe(false)
+    })
+
+test('of two overlapping resumes, the one accepted sets the mode, and the one denied after it leaves it', async ($, on) => {
+  mock.env(on, ENV)
+  codexReady(on)
+  const store = agentStore(on, { a1: { harness: 'codex', mode: 'bypassPermissions', session: SID } })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  let releasePlan!: () => void
+  const planHeld = new Promise<void>((resolve) => {
+    releasePlan = resolve
+  })
+  on('agent.spawn', async (_, e) => {
+    if (e.permissionMode === 'plan') {
+      await planHeld
+      return { model: 'haiku', agentId: 'a1' }
+    }
+    return { deny: 'busy' }
+  })
+  const spawn = (permissionMode: string) =>
+    $.agent.spawn({
+      tool_use_id: `toolu_${permissionMode}`,
+      subagentType: 'fleet:codex',
+      prompt: 'go',
+      description: 'd',
+      provider: { plugin: 'engine', tier: 'core' },
+      parentModel: 'haiku',
+      permissionMode,
+      background: true,
+      fork: false,
+      resume: { agentId: 'a1' },
+    })
+  const plan = spawn('plan')
+  await spawn('default')
+  // Neither has been accepted yet: the record keeps its mode.
+  expect(store.record('a1')?.mode).toBe('bypassPermissions')
+  releasePlan()
+  await plan
+  expect(store.record('a1')?.mode).toBe('plan')
+})
+
+test("a turn that started before its resume's spawn returned leaves no seed: a later empty turn runs nothing again", async ($, on) => {
+  const spawns: Spawn[] = []
+  mock.env(on, ENV)
+  codexReady(on)
+  agentStore(on, { a1: { harness: 'codex', mode: 'default', session: SID } })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('session.messages', () => ({ value: [] }))
+  on('fs.write', () => ({ value: undefined }))
+  on('process.spawn', async function* (_, e) {
+    spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+    yield* split(lines)
+    return { value: { code: 0, signal: null } }
+  })
+  on('agent.spawn', async () => {
+    await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'tools: write\nedit it' })
+    await run($, { ...STEP, turnId: 't2', messageCount: 3 })
+    return { model: 'haiku', agentId: 'a1' }
+  })
+  await $.agent.spawn({
+    tool_use_id: 'toolu_resume',
+    subagentType: 'fleet:codex',
+    prompt: 'tools: write\nedit it',
+    description: 'd',
+    provider: { plugin: 'engine', tier: 'core' },
+    parentModel: 'haiku',
+    permissionMode: 'default',
+    background: true,
+    fork: false,
+    resume: { agentId: 'a1' },
+  })
+  expect(spawns).toHaveLength(1)
+  await $.turn.start({ turnId: 't3', agentId: 'a1', text: '' })
+  await run($, { ...STEP, turnId: 't3', messageCount: 5 })
+  expect(spawns).toHaveLength(1)
 })
 
 test('a refusal for an agent fleet has no record of says why it runs read-only, not to leave plan mode', async ($, on) => {

@@ -32,18 +32,23 @@ export const typed = (e: {
 
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
-// A read-only run gets pi's reading tools only, and ignores the project's trust-gated .pi resources (-na):
-// a project the person once trusted would otherwise load its extensions, which are code; -e extensions
-// such as the inbox still load. --no-mcp: a tool list keeps MCP tools unless it names them.
-const READ_ONLY = ['--tools', 'read,grep,find,ls', '-na', '--no-mcp']
+// pi starts with all its tools: fleet's gate (pi-extension/gate.ts) decides, per message, which may run.
+// A run that starts from a read-only message also leaves out the project's trust-gated .pi resources
+// (-na), whose extensions are code that runs at load, and MCP servers, which start at load: a later
+// message that may write then has pi's own tools and the person's own extensions. -e extensions, the
+// gate and the inbox among them, always load.
+const READ_ONLY_START = ['-na', '--no-mcp']
 
-// The flags that pick the run's session, model and tools.
+// The flags that pick the run's session and model, and what loads at start.
 const runFlags = (choice: Choice, agentId: string) => [
   '--session-id',
   `pi-${agentId}`,
   ...(choice.model ? ['--model', choice.model] : []),
-  ...(choice.tools === 'read' ? READ_ONLY : []),
+  ...(choice.tools === 'write' ? [] : READ_ONLY_START),
 ]
+
+// pi's own words when an -e extension does not load; it then exits before any model call.
+export const GATE_NOT_LOADED = /Failed to load extension "[^"\n]*gate\.ts"[^\n]*/
 
 function parse(line: string): Record<string, unknown> | undefined {
   try {
@@ -145,8 +150,9 @@ export const pi = {
       ),
   },
   tools: {
-    read: 'pi has only read, grep, find and ls: it cannot edit files or run commands.',
-    write: 'pi has its default tools (read, bash, edit, write) and runs them as you, with no sandbox and no questions.',
+    read: "fleet's gate lets pi run only read, grep, find and ls: it cannot edit files or run commands.",
+    write:
+      "fleet's gate lets pi run all its tools (read, bash, edit, write and your extensions' tools) as you, with no sandbox and no questions, until the next message.",
   },
   // pi has no sandbox and never asks: nothing but its tool list keeps a run to the project, so a message
   // edits or runs commands only when it says `tools: write` itself; the next one is read-only again.
@@ -154,20 +160,26 @@ export const pi = {
   thinking: THINKING,
   // pi's own command, with the inbox extension: nothing to install.
   relay: {},
-  start: ({ choice, prompt, agentId, root, inbox }) => ({
-    argv: [
-      'pi',
-      '-p',
-      '--mode',
-      'json',
-      '-e',
-      `${root}/pi-extension/inbox.ts`,
-      ...runFlags(choice, agentId),
-      ...(choice.thinking ? ['--thinking', choice.thinking] : []),
-    ],
-    env: { PI_INBOX: inbox ?? '' },
-    input: prompt,
-  }),
+  start: ({ choice, prompt, agentId, root, inbox, gate }) => {
+    // Never without the gate: pi has all its tools, and nothing else holds a message to read-only.
+    if (gate === undefined) throw new Error("pi runs only under fleet's gate, and this run has none")
+    return {
+      argv: [
+        'pi',
+        '-p',
+        '--mode',
+        'json',
+        '-e',
+        `${root}/pi-extension/gate.ts`,
+        '-e',
+        `${root}/pi-extension/inbox.ts`,
+        ...runFlags(choice, agentId),
+        ...(choice.thinking ? ['--thinking', choice.thinking] : []),
+      ],
+      env: { PI_INBOX: inbox ?? '', FLEET_PI_GATE: gate },
+      input: prompt,
+    }
+  },
   events: () => {
     let cwd = ''
     // A call's arguments, for its output when it ends: a write's content is only in them.
@@ -245,6 +257,11 @@ export const pi = {
     }
   },
   failure: (exit, stderr) => {
+    const gateError = exit.code === 0 ? undefined : GATE_NOT_LOADED.exec(stderr)?.[0]
+    if (gateError)
+      return {
+        message: `pi did not run: fleet's gate, which holds each pi message to read-only unless it says tools: write, did not load (${gateError.trim()}). Reinstall or update the fleet plugin, then send the task again.`,
+      }
     const provider = exit.code === 0 ? undefined : NO_CREDENTIAL.exec(stderr.trim())?.[1]
     return provider
       ? {

@@ -4,6 +4,7 @@
 // The argv and parsers come from hooks/adapters, which Node runs as TypeScript once their
 // extensionless imports resolve to .ts files.
 import { spawnSync } from 'node:child_process'
+import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -94,14 +95,18 @@ const probes = {
       return pi.catalogue.ids(r.stdout).length > 0 ? undefined : 'its table lists no model fleet can read'
     }],
     // With no key set pi stops at its credential check, so no model runs; an unknown flag fails before that.
-    ['`pi -p --mode json` with the flags fleet passes', () => {
+    // The argv is the adapter's own, gate and inbox included: the gate loads before the credential check,
+    // so its ready proof shows that pi loaded it.
+    ['`pi -p --mode json` with the flags fleet passes, and fleet\'s gate loaded', () => {
       const model = pi.catalogue.ids(run(pi.catalogue.argv, { env: PLACEHOLDER }).stdout)[0]
       if (!model) return 'pi listed no model to try the flags with'
-      const r = run(
-        ['pi', '-p', '--mode', 'json', '-e', `${root}/pi-extension/inbox.ts`, '--session-id', 'pi-probe', '--model', model,
-          '--thinking', 'low', '--tools', 'read,grep,find,ls', '-na', '--no-mcp'],
-        { input: 'hi' },
-      )
+      const key = randomBytes(32).toString('hex')
+      const gateFile = join(home, 'gate.key')
+      writeFileSync(gateFile, `${key}\n`)
+      const start = pi.start({ choice: { model, thinking: 'low', tools: 'read' }, prompt: 'hi', agentId: 'probe', root, gate: gateFile, mode: 'default' })
+      const r = run(start.argv, { input: start.input, env: start.env })
+      const proof = createHmac('sha256', Buffer.from(key, 'hex')).update('ready').digest('hex')
+      if (readFileSync(gateFile, 'utf8').trim() !== `ready ${proof}`) return `the gate did not load (${exited(r)})`
       if (!NO_CREDENTIAL.test(r.stderr.trim())) return `it did not stop at the credential check (${exited(r)})`
       let type
       try {

@@ -10,6 +10,7 @@
     "format": "biome check --write .",
     "test:relay": "node --test relay/test/*.test.mjs",
     "test:mcp": "node --test mcp/test/*.test.*",
+    "test:pi": "node --test pi-extension/test/*.test.mjs",
     "test:scripts": "node --test scripts/test/*.test.mjs",
     "bump-version": "node scripts/bump-version.mjs",
     "check-version": "node scripts/bump-version.mjs --check"

@@ -82,6 +82,7 @@ export type Adapter = {
     mode: Mode
     installed?: string
     autoProfile?: string // the codexAutoProfile setting, validated; undefined when empty
+    gate?: string // a harness with toolsPerMessage: the file holding this run's gate key (hooks/gate.ts)
   }): ProcessSpawnRequest
   // Put before the first prompt of an agent's harness session: how to behave in this harness's sandbox.
   // projectConfigOff: the run's project config is kept from loading (projectConfig).
