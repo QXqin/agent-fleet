@@ -481,7 +481,8 @@ async function begin(
       installed: ready.installed,
       guard,
       writable: places.writable,
-      notice: [...places.notes, ...(record.rebuilt ? [anyway] : [])].join('\n\n') || undefined,
+      notes: places.notes,
+      notice: record.rebuilt ? anyway : undefined,
       signal: abort.signal,
     }),
   }
@@ -510,7 +511,8 @@ type Drive = {
   installed: string | undefined
   guard: Readonly<Record<string, string>> | undefined
   writable: readonly string[] // more folders this message may write, checked
-  notice: string | undefined // why fleet chose read-only when the person did not, or ignored a line, said after the answer
+  notes: readonly string[] // why a line of the message did nothing, said at the end of the answer as the relay's notices are
+  notice: string | undefined // why fleet chose read-only when the person did not, said after the answer
   signal: AbortSignal
 }
 
@@ -526,7 +528,7 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
   // One record of what the worker did for the whole turn, across the runs an interrupt restarts.
   const did = noActivity()
   // And one list of what the relay could not guarantee, which a restart must not lose.
-  const notices: string[] = []
+  const notices: string[] = [...d.notes]
   // An interrupted run is followed at once by its message, on the same session.
   for (;;) {
     const session = record.session

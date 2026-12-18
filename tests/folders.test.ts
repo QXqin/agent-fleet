@@ -28,6 +28,8 @@ function places(
     value: (listed[e.path] ?? []).map((entry): FsEntry => ({ ...entry, size: 0, mtimeMs: 0, isLink: false }) as FsEntry),
   }))
 }
+// The text the step streamed, as Claude reads it when the agent does not hand back.
+const streamed = (chunks: { kind: string; text?: string }[]) => chunks.map((c) => (c.kind === 'text' ? (c.text ?? '') : '')).join('')
 const addDirs = (spawn: Spawn | undefined) => (spawn?.env?.RELAY_ADD_DIRS === undefined ? undefined : JSON.parse(spawn.env.RELAY_ADD_DIRS))
 
 test('folder and writable lines are absolute paths; writable lines add up, one folder each', () => {
@@ -158,10 +160,11 @@ test('a read-only message ignores its writable lines and says so', async ($, on)
     return { value: { code: 0, signal: null } }
   })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: `tools: read\nwritable: ${EVIDENCE}\nlook` })
-  const { result } = await run($)
+  const { chunks, result } = await run($)
   expect(spawns).toHaveLength(1)
   expect(addDirs(spawns[0])).toBeUndefined()
   expect(result.answer).toContain('This message ran read-only, so its writable lines were ignored')
+  expect(streamed(chunks as never)).toContain('This message ran read-only, so its writable lines were ignored')
 })
 
 test("pi works in its agent's folder, and its writable lines change nothing, which its answer says", async ($, on) => {
@@ -170,10 +173,11 @@ test("pi works in its agent's folder, and its writable lines change nothing, whi
   store.seed('a1', { harness: 'pi' })
   places(on)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\nwritable: ${EVIDENCE}\nlook` })
-  const { result } = await run($)
+  const { chunks, result } = await run($)
   expect(spawns[0]?.cwd).toBe(WORKTREE)
   expect(spawns[0]?.env?.RELAY_ADD_DIRS).toBeUndefined()
   expect(result.answer).toContain('pi has no sandbox, so the writable lines changed nothing')
+  expect(streamed(chunks as never)).toContain('pi has no sandbox, so the writable lines changed nothing')
 })
 
 test("a new session in a folder holding only CLAUDE.md is pointed to it, the folder's, not the session's", async ($, on) => {
