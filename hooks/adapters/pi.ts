@@ -36,7 +36,7 @@ const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as 
 // A run that starts from a read-only message also leaves out the project's trust-gated .pi resources
 // (-na), whose extensions are code that runs at load, and MCP servers, which start at load: a later
 // message that may write then has pi's own tools and the person's own extensions. -e extensions, the
-// gate and the inbox among them, always load.
+// gate among them, always load.
 const READ_ONLY_START = ['-na', '--no-mcp']
 
 // The flags that pick the run's session and model, and what loads at start.
