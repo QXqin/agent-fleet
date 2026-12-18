@@ -12,13 +12,15 @@ A fleet agent runs another coding harness, such as the Codex CLI or pi, as a Cla
 | | `fleet:codex` | `fleet:pi` |
 | --- | --- | --- |
 | Models | By a name from the person's model file, tier word or id on their default Codex provider; `provider/id` runs another provider from their Codex config | Any provider pi has a credential for, by a name from the person's model file or by id |
-| Writable run | Edits inside Codex's sandbox and asks before going past it | Edits and runs commands as the person, with no sandbox and no questions |
+| No tools line | Writable: edits inside Codex's sandbox | Read-only: only read, grep, find and ls |
+| Writable run | Edits inside Codex's sandbox and asks before going past it; in bypass mode, anything past it is denied | Only with `tools: write`: edits and runs commands as the person, with no sandbox and no questions |
 | Read-only run | Runs commands in a read-only sandbox | Has only read, grep, find and ls: no shell, so it cannot run a test or a script |
-| Commits | Commits its own work | Commits only when the brief tells it to |
+| Commits | Commits its own work, except in bypass mode, where the commit is denied | Commits only with `tools: write` and when the brief tells it to |
 
 - A task that must run commands and change nothing goes to `fleet:codex` with `tools: read`.
-- A task that must run commands on one of pi's models needs a writable `fleet:pi` run, even when it changes nothing, such as a `gh` query. The brief says to change nothing, and to say in one line and stop if the worker has no shell.
-- A writable `fleet:pi` worker gets a brief that names every folder it may change, because nothing else limits it.
+- A `fleet:pi` run is read-only unless its prompt says `tools: write`. Give that line only when the person asked for pi to edit files or run commands.
+- A task that must run commands on one of pi's models needs `tools: write`, even when it changes nothing, such as a `gh` query. The brief says to change nothing, and to say in one line and stop if the worker has no shell.
+- A `fleet:pi` worker with `tools: write` gets a brief that names every folder it may change, because nothing else limits it.
 
 ## Brief it fully
 
@@ -46,7 +48,7 @@ brief: <absolute path>
 - `model:` with a tier picks the newest listed model of that tier. With no model line, the agent runs the default tier. The agent type's description lists the tiers. Which model to pick is under "Choose the model".
 - `model:` with a name from the person's model file picks that model and thinking level; the description lists the names, and a file default replaces the default tier.
 - For a pi name whose model pi lists, the description gives the model's context window and maximum output, such as `(164K context, 8K output; ...)`. Keep the brief and the files it names inside the context window, and ask for a report shorter than the maximum output. A Codex name, a tier word and a pi name on a provider pi does not list show no size.
-- With no option lines a worker can do everything its harness allows; leave `tools:` out for most work. `tools: read` is optional and makes the run read-only, for review or investigation.
+- `tools:` decides what the worker may change. With no tools line a `fleet:codex` worker is writable inside its sandbox and a `fleet:pi` worker is read-only. `tools: read` makes any run read-only, for review or investigation; `tools: write` makes a pi run writable, and is needed for any pi task that edits files or runs commands.
 - `thinking:` sets the reasoning effort.
 
 - `brief:` names an absolute path, with no spaces, to a text file of at most 65,536 bytes. Its text goes before that message's task, for that message only. Use it to fan one shared brief out to several workers: write the brief once, then send each worker only its own part:
@@ -104,7 +106,8 @@ With no model line, a worker runs the model file's default, else the default tie
 ## Permissions
 
 - Codex in auto mode: the worker runs with the person's Codex permission profile, and Codex's own reviewer decides what leaves the sandbox.
-- Codex in other modes: a permission request shows as a dialog, except a plain `git add` or `git commit`.
+- Codex in bypass mode: the worker keeps to its sandbox, and every request past it, a commit included, is denied without a dialog. Commit its work yourself after reading the diff.
+- Codex in the default and accept-edits modes: a permission request shows as a dialog, except a plain `git add` or `git commit`.
 - Plan mode and `tools: read` are read-only.
 - A read-only Codex run in a folder with a project `.codex` folder starts. Codex loads none of that project's config, MCP servers or hooks, and does not load `AGENTS.md` itself: the worker's first prompt tells it to read `AGENTS.md`.
-- pi never asks for permission: a pi worker has no dialogs and runs its tools as the person, with no sandbox, outside read-only.
+- pi never asks for permission. It is read-only unless its prompt says `tools: write`; with that line it has no dialogs and runs its tools as the person, with no sandbox.

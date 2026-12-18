@@ -1,4 +1,12 @@
-import { type HelpAdapter, type ModelSize, type ModelSizes, type PromptAdapter, type TierAdapter, toolModes } from './adapter'
+import {
+  type HelpAdapter,
+  type ModelSize,
+  type ModelSizes,
+  type PromptAdapter,
+  readOnlyByDefault,
+  type TierAdapter,
+  toolModes,
+} from './adapter'
 import type { NamedModels } from './model-file'
 import { retiredIds } from './retired'
 
@@ -160,7 +168,10 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   if (hasNames(named))
     lines.push(`model: <name>       a model and thinking level from ~/.claude/agent-fleet/models.json: ${namedText(named)}.`)
   if (adapter.tiers) lines.push(`model: <tier>       the newest listed model of that tier: ${tierText(adapter)}.`)
-  lines.push(`tools: ${toolModes(adapter).join('|')}   no line: everything the harness allows; read: read-only. It carries over:`)
+  const noLine = readOnlyByDefault(adapter)
+    ? `read-only, as tools: ${toolModes(adapter)[0]}; write only with a tools line naming it`
+    : 'everything the harness allows; read: read-only'
+  lines.push(`tools: ${toolModes(adapter).join('|')}   no line: ${noLine}. It carries over:`)
   lines.push(...toolLines(adapter))
   if (adapter.thinking.length > 0)
     lines.push(`thinking: <level>   passed to ${name} as its thinking level: ${adapter.thinking.join(', ')}.`)
@@ -217,7 +228,10 @@ export function descriptionOf(adapter: HelpAdapter, models: readonly string[], g
   const when =
     ' Use it for work that benefits from a different model family, or to run coding slices in parallel without spending your own model.'
   const skill = `${MODEL_RULE} Load the \`${DELEGATE_SKILL}\` skill before starting the first fleet agent in a session.`
-  return `${adapter.about}${when}${skill} Top lines: ${top.join(' ')}; no tools line runs it writable.${names}${tiers} \`fleet-help\` for more.${steer}`
+  const noLine = readOnlyByDefault(adapter)
+    ? `no tools line runs it read-only; \`tools: ${toolModes(adapter).at(-1)}\` lets it edit and run commands`
+    : 'no tools line runs it writable'
+  return `${adapter.about}${when}${skill} Top lines: ${top.join(' ')}; ${noLine}.${names}${tiers} \`fleet-help\` for more.${steer}`
 }
 
 // The offered models closest to one a harness refused, by shared name parts (deepseek, v4, free).

@@ -1,6 +1,6 @@
 ---
 name: pi
-description: "pi CLI agent: any provider's model that pi offers, pi's own tools (edits files); never asks you for permission."
+description: "pi CLI agent: any provider's model that pi offers; read-only unless its prompt says `tools: write`, then pi's own tools edit files and run commands as you, with no sandbox and no questions."
 ---
 
 The fleet plugin's code registers this agent type and runs its steps in the pi CLI. This file declares the agent so tools that identify a plugin's agents by their files can find it.

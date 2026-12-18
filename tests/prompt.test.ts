@@ -93,15 +93,38 @@ test('a first message with no tools line runs codex writable and stores no tools
   expect(store.record('a1')?.choice?.tools).toBeUndefined()
 })
 
-test("a first message to a pi agent with no tools line runs with pi's default tools", async ($, on) => {
+test('a first message to a pi agent with no tools line runs read-only, and stores no tools choice', async ($, on) => {
   const spawns: Spawn[] = []
   const store = arrange(on, spawns, split(lines))
   store.seed('a1', { harness: 'pi' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await run($)
   expect(spawns).toHaveLength(1)
+  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls -na --no-mcp')
+  expect(store.record('a1')?.choice?.tools).toBeUndefined()
+})
+
+test("a pi agent gets pi's default tools only with tools: write, which carries over to its follow-up", async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(lines))
+  store.seed('a1', { harness: 'pi' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
+  await run($)
   expect(spawns[0]?.argv).not.toContain('--tools')
-  expect(spawns[0]?.argv).not.toContain('-ne')
+  expect(store.record('a1')?.choice?.tools).toBe('write')
+  await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'and the docs' })
+  await run($, { ...STEP, turnId: 't2', messageCount: 2 })
+  expect(spawns).toHaveLength(2)
+  expect(spawns[1]?.argv).not.toContain('--tools')
+})
+
+test('a pi follow-up whose agent has no tools choice stays read-only', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(lines))
+  store.seed('a1', { harness: 'pi', session: 'pi-a1' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go on' })
+  await run($)
+  expect(spawns[0]?.argv.join(' ')).toContain('--tools read,grep,find,ls')
 })
 
 test('a tools line on the first message is stored, and its follow-up needs none', async ($, on) => {
@@ -357,6 +380,9 @@ test('help is generated from the adapter fields', () => {
   expect(stubHelp).toContain(
     'tools: read|write   no line: everything the harness allows; read: read-only. It carries over:\n  tools: read     stub reads only.',
   )
+  expect(helpOf({ ...STUB, defaultTools: 'read' }, [])).toContain(
+    'tools: read|write   no line: read-only, as tools: read; write only with a tools line naming it. It carries over:',
+  )
   expect(stubHelp).toContain('low, high')
   expect(stubHelp).toContain('— answered by stub')
   expect(stubHelp).toContain("Model precedence: a model line, then stub's own default.")
@@ -372,6 +398,12 @@ test('help and description say codex steers mid-run and takes interrupt:', () =>
   expect(descriptionOf(codex, ['gpt-6-luna'])).toContain(
     '`model: gpt-6-luna` `tools: read|write` `thinking: high`; no tools line runs it writable.',
   )
+})
+
+test("pi's help and description say a run with no tools line is read-only and write needs its line", () => {
+  expect(helpOf(pi, [])).toContain('no line: read-only, as tools: read; write only with a tools line naming it')
+  expect(descriptionOf(pi, [])).toContain('no tools line runs it read-only; `tools: write` lets it edit and run commands.')
+  expect(descriptionOf(pi, [])).not.toContain('runs it writable')
 })
 
 test('the description says when to delegate and points to the delegate skill', () => {
@@ -489,6 +521,7 @@ test('a brief line is parsed as an absolute path, and refused when relative or h
   )
   expect(promptOf('brief: /my briefs/a.md\ngo', codex).error).toContain('expected one absolute path with no spaces.')
 })
+
 
 test("a brief file's text goes before the message's task, for that message only", async ($, on) => {
   const spawns: Spawn[] = []

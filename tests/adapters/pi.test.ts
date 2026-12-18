@@ -76,9 +76,18 @@ test('a prompt starting with @ reaches pi as the message, not as a file argument
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: '@README.md summarise this' })
   await run($)
-  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION])
+  // No tools line: pi's reading tools only.
+  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION, ...READ_ONLY])
   expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX })
   expect(spawns[0]?.input).toBe('@README.md summarise this')
+})
+
+test("a writable pi run takes pi's default tools: no tools flag, and the project's trusted .pi resources", async ($, on) => {
+  const spawns: Spawn[] = []
+  arrangePi(on, spawns)
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
+  await run($)
+  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION])
 })
 
 test("pi's answer sums every model call's tokens, and Claude Code still reads the last call's", async ($, on) => {

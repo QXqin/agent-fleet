@@ -20,6 +20,7 @@ Steps:
    | `catalogue` | The command that lists models, and `ids()` to parse its output; optional `sizes()` gives each id's context window and maximum output when the list has them |
    | `tiers` | Optional: tier words a `model:` line may give, each with what it is for, and `belongs()` to say whether a model id is in a tier; a tier picks the first matching id in `catalogue` order; `default` names the tier a first message with no model line runs, before the harness's own default |
    | `tools` | The values a `tools:` line may take, each with one sentence on what the worker can do under it; the first is the read-only one |
+   | `defaultTools` | Optional: the `tools` value a run with no tools line gets; without it, such a run gets everything the harness allows. A harness that nothing but its tool list keeps to the project, such as pi, names its read-only value |
    | `thinking` | The values a `thinking:` line may take; empty refuses the line |
    | `usageReports` | What a usage event counts: `each-call`, the tokens of one model call, which fleet sums; or `context-size`, the session's context so far, which fleet does not sum |
    | `modelRefused()` | Optional: given the resolved model value, why it cannot run; the message is refused with that text |

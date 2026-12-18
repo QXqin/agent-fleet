@@ -307,8 +307,14 @@ async function begin(
   const anyway = record.rebuilt
     ? `fleet has no record of the permission mode this agent was spawned with, so it runs read-only. Start a new agent to run it with your current mode.`
     : 'To run it anyway, start a new agent with `tools: write`, outside plan mode; or ask a harness that can enforce read-only.'
-  // Plan mode is read-only whatever tools line the prompt carries.
-  const chosen: Choice = mode === 'plan' ? { ...merged, tools: readOnlyTools(adapter) } : merged
+  // Plan mode is read-only whatever tools line the prompt carries. No tools line, given or kept, runs the
+  // adapter's default: never stored, so a later tools line or a changed default decides the next run.
+  const chosen: Choice =
+    mode === 'plan'
+      ? { ...merged, tools: readOnlyTools(adapter) }
+      : merged.tools === undefined && adapter.defaultTools !== undefined
+        ? { ...merged, tools: adapter.defaultTools }
+        : merged
   const project = chosen.tools === 'read' ? adapter.projectConfig : undefined
   const ownHome = project?.own ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined
   const own = ownHome ? (await $.fs.stat(`${ownHome}/${project?.folder}`, { resolve: true }).catch(() => undefined))?.realPath : undefined
