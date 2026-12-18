@@ -6,7 +6,7 @@ A Claude Code plugin that runs the [Codex CLI](https://github.com/openai/codex) 
 
 Claude spends Claude tokens only to write the task and read the answer. The worker's model calls go to your Codex or pi account.
 
-**Default access:** a Codex worker edits files and runs commands inside the project folder, in Codex's sandbox, and asks you before it does more; in bypass mode anything past the sandbox is denied instead. Each pi message is read-only unless that message says `tools: write`; for that message it has your user account's access to files and commands, with no sandbox and no permission dialogs. See [Permissions](#permissions).
+**Default access:** a Codex worker edits files and runs commands inside the project folder, in Codex's sandbox, and asks you before it does more; in bypass mode anything past the sandbox is denied instead. Each pi message is read-only unless that message says `tools: write`; for that message it has your user account's access to files and commands, with no sandbox and no permission dialogs. Under fleet, pi has only its built-in tools (read, bash, edit, write, grep, find, ls): your pi extensions load, but their tools, MCP servers and codemode are not offered, so that fleet can check each write as it starts. See [Permissions](#permissions).
 
 ## Install
 
