@@ -450,10 +450,16 @@ test("pi's help and description say a message with no tools line is read-only, a
   expect(descriptionOf(pi, [])).not.toContain('runs it writable')
 })
 
-test('the description says when to use a fleet agent and points to the fleet guide skill', () => {
-  const description = descriptionOf(codex, [])
-  expect(description).toContain('a different model family')
-  expect(description).toContain(`Load the \`${GUIDE_SKILL}\` skill before starting the first fleet agent`)
+test('each description says to start a fleet agent only when the person asks for fleet, and never recommends one', () => {
+  for (const adapter of [codex, pi]) {
+    const description = descriptionOf(adapter, [])
+    expect(description).toContain('Start one only when the person asks for fleet, fleet:codex or fleet:pi by name')
+    // No reason for Claude to choose fleet on its own.
+    expect(description).not.toContain('different model family')
+    expect(description).not.toContain('in parallel')
+    expect(description).not.toContain('without spending your own model')
+    expect(description).toContain(`load the \`${GUIDE_SKILL}\` skill`)
+  }
   // Not `delegate`: a person's own skill of that name keeps it.
   expect(GUIDE_SKILL).toBe('fleet:guide')
 })

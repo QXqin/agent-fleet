@@ -22,7 +22,7 @@ A message to a running agent reaches Codex or pi at its next step; a message sta
 
 The worker process of an agent started with a name (`Agent({ name: 'worker-a' })`) gets that name in `FLEET_AGENT_NAME`, on every turn and when the agent is continued, so a tool server its harness starts can tell which worker it serves; an unnamed agent's process has no such variable. It also gets the model the run passes to the harness in `FLEET_AGENT_MODEL`, a model-file name resolved to its full id (`model: deep` gives `google/gemini-2.5-pro`); a run on the harness's own default model has no such variable.
 
-The plugin's `fleet:guide` skill tells Claude how to brief, run, steer and check a fleet agent; Claude loads it before starting the first one, and when you name fleet, `fleet:codex` or `fleet:pi`. It is not named `delegate`, so a skill of your own by that name keeps it.
+The plugin's `fleet:guide` skill tells Claude how to brief, run, steer and check a fleet agent. Claude starts a fleet agent only when you ask for fleet, `fleet:codex` or `fleet:pi` by name, and loads the skill before the first one; neither the agent descriptions nor the skill suggest fleet for other work. It is not named `delegate`, so a skill of your own by that name keeps it.
 
 ## Plugin settings
 

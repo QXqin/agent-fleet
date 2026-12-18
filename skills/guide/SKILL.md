@@ -1,6 +1,6 @@
 ---
 name: guide
-description: "Use only when the person names fleet, fleet:codex or fleet:pi, or right before starting a fleet:codex or fleet:pi agent: how to brief a fleet worker, set its option lines, pick its model, steer it and check what it hands back. Not for handing work to other agents or tools."
+description: "Use only when the person has asked for fleet, fleet:codex or fleet:pi by name, before starting the agent they asked for: how to brief a fleet worker, set its option lines, pick its model, steer it and check what it hands back. Not for other delegation, parallel work or second opinions the person did not ask fleet for."
 ---
 
 # Running a fleet agent

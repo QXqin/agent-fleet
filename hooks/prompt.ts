@@ -229,9 +229,9 @@ export function descriptionOf(adapter: HelpAdapter, models: readonly string[], g
   const names = hasNames(named)
     ? ` Named models from the model file: ${namedText(named, sizes)}.${named.default ? ` No model line: ${named.default}.` : ''}`
     : ''
-  const when =
-    ' Use it for work that benefits from a different model family, or to run coding slices in parallel without spending your own model.'
-  const skill = `${MODEL_RULE} Load the \`${GUIDE_SKILL}\` skill before starting the first fleet agent in a session.`
+  // Never a reason to pick fleet: the person asks for it by name.
+  const when = ' Start one only when the person asks for fleet, fleet:codex or fleet:pi by name; never choose it for other work.'
+  const skill = `${MODEL_RULE} Before starting the first fleet agent of a session, load the \`${GUIDE_SKILL}\` skill.`
   const noLine = readOnlyByDefault(adapter)
     ? `no tools line runs it read-only; \`tools: ${toolModes(adapter).at(-1)}\` lets it edit and run commands for that message only`
     : 'no tools line runs it writable'
