@@ -9,6 +9,7 @@ pnpm lint        # Biome: format and lint
 pnpm test        # claude plugin test . ; give it a throwaway HOME
 pnpm test:relay  # the relay against a fake ACP agent, and each harness's agent file
 pnpm test:mcp    # the step server
+pnpm test:pi      # pi's gate: on pi's events, and in a real pi run against a local stand-in model (needs pi on PATH; skipped otherwise)
 pnpm test:scripts  # the model file check against recorded list output
 pnpm types:check   # the typings match the installed claude
 node scripts/contacts-check.mjs   # the installed codex and pi still answer as fleet reads them
@@ -25,7 +26,7 @@ The typings in `.claude-plugin/types/` are ignored by Git; Claude Code writes th
 How the parts fit:
 
 - `relay/relay.mjs` is a committed bundle of `relay/src/relay.mts`, which drives an ACP agent and prints its updates as lines. Run `pnpm build:relay` after changing `relay/src/` or the ACP SDK version, and commit the result.
-- `pi-extension/inbox.ts` is the pi extension every pi run loads: it delivers messages to a running agent from its inbox file.
+- `pi-extension/gate.ts` is the pi extension every pi run loads: it holds the run's task until fleet's go (the start handshake), lets a tool other than read, grep, find and ls run only under a write marker, and delivers messages to a running agent from its inbox file, judging each as it is read. `hooks/gate.ts` is fleet's side.
 - `relay/codex-untrusted.mjs` runs Codex for a read-only run under a project `.codex` folder: it stands between codex-acp and `codex app-server` and marks the working folder, and each folder above it, untrusted in every thread's config.
 - `relay/codex-acp/` is the lockfile codex-acp installs from; `hooks/install.ts` runs the install.
 - `hooks/acp/` is the generic ACP client; `pnpm lint` fails if it imports anything outside its folder.

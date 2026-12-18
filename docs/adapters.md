@@ -5,7 +5,7 @@ Every capability fleet offers for one harness works for every other harness; `AG
 A harness is added one of two ways:
 
 - **It speaks the Agent Client Protocol (ACP)**, through an npm adapter package or from its own binary. It runs behind `relay/relay.mjs`, and `hooks/acp/` does the parsing. `hooks/adapters/codex.ts` is the worked example.
-- **It has its own output format**, such as a JSON line stream. Its own command runs directly, and the adapter parses its lines into fleet's events (`Norm` in `hooks/acp/norm.ts`) and takes messages to a running agent its own way. `hooks/adapters/pi.ts` is the worked example: `pi --mode json`, and the `pi-extension/inbox.ts` extension that reads the inbox file.
+- **It has its own output format**, such as a JSON line stream. Its own command runs directly, and the adapter parses its lines into fleet's events (`Norm` in `hooks/acp/norm.ts`) and takes messages to a running agent its own way. `hooks/adapters/pi.ts` is the worked example: `pi --mode json`, and the `pi-extension/gate.ts` extension that reads the inbox file.
 
 Steps:
 
@@ -20,7 +20,7 @@ Steps:
    | `catalogue` | The command that lists models, and `ids()` to parse its output; optional `sizes()` gives each id's context window and maximum output when the list has them |
    | `tiers` | Optional: tier words a `model:` line may give, each with what it is for, and `belongs()` to say whether a model id is in a tier; a tier picks the first matching id in `catalogue` order; `default` names the tier a first message with no model line runs, before the harness's own default |
    | `tools` | The values a `tools:` line may take, each with one sentence on what the worker can do under it; the first is the read-only one |
-   | `toolsPerMessage` | Optional: the `tools` value of a message with no tools line. With it a tools line holds for its own message only and is never stored; without it a tools line carries over and no line gets everything the harness allows. A harness that nothing but its tool list keeps to the project, such as pi, names its read-only value |
+   | `toolsPerMessage` | Optional: the `tools` value of a message with no tools line. With it a tools line holds for its own message only and is never stored; without it a tools line carries over and no line gets everything the harness allows. A harness that nothing but its tool list keeps to the project, such as pi, names its read-only value. Naming one commits the harness to fleet's gate protocol: `start()` gets the run's key file in `gate` and must load an extension that proves itself in that file, holds the task until fleet's go, judges each message's marker, and reads the inbox itself (`pi-extension/gate.ts`) |
    | `thinking` | The values a `thinking:` line may take; empty refuses the line |
    | `usageReports` | What a usage event counts: `each-call`, the tokens of one model call, which fleet sums; or `context-size`, the session's context so far, which fleet does not sum |
    | `modelRefused()` | Optional: given the resolved model value, why it cannot run; the message is refused with that text |
