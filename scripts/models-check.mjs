@@ -2,7 +2,7 @@
 // Compares the model file's names with each harness's live model list. Read-only: it writes no file.
 // The list commands and their parsing mirror `catalogue` in hooks/adapters/pi.ts and hooks/adapters/codex.ts.
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,7 +79,12 @@ export function whichOf(command, env = process.env, platform = process.platform)
   // PATHEXT is upper case and Windows names match in any case; the lower-case name goes first, as files are named.
   const listed = windows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : []
   const exts = ['', ...new Set(listed.flatMap((ext) => [ext.toLowerCase(), ext]))]
-  for (const dir of path.split(windows ? ';' : delimiter).filter(Boolean))
+  // Windows lets a PATH entry be quoted ("C:\Program Files\x"); the quotes are not part of the folder.
+  const dirs = path
+    .split(windows ? ';' : delimiter)
+    .map((dir) => (windows ? dir.replace(/^"(.*)"$/, '$1') : dir))
+    .filter(Boolean)
+  for (const dir of dirs)
     for (const ext of exts) {
       const file = join(dir, `${command}${ext}`)
       try {
@@ -90,9 +95,11 @@ export function whichOf(command, env = process.env, platform = process.platform)
   return undefined
 }
 
+// Executable by this user, not merely by someone: the mode's x bits can belong to another owner or group.
 function isExecutable(file) {
   try {
-    return (statSync(file).mode & 0o111) !== 0
+    accessSync(file, constants.X_OK)
+    return true
   } catch {
     return false
   }

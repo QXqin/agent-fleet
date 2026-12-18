@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -91,6 +91,12 @@ test('a command is found on PATH without a shell: on Windows by its PATHEXT exte
   // The extensionless file is a shell script Windows cannot run; pi.cmd is what runs.
   assert.equal(whichOf('pi', windows, 'win32'), join(dir, 'pi.cmd'))
   assert.equal(whichOf('codex', windows, 'win32'), undefined)
+  // A quoted entry, as Windows allows for a folder with spaces, and an extension in either case.
+  const spaced = join(dir, 'Program Files')
+  mkdirSync(spaced)
+  writeFileSync(join(spaced, 'codex.EXE'), '')
+  const quoted = { Path: `C:\\nowhere;"${spaced}"`, PATHEXT: '.EXE' }
+  assert.equal(whichOf('codex', quoted, 'win32')?.toLowerCase(), join(spaced, 'codex.exe').toLowerCase())
   if (process.platform !== 'win32') {
     assert.equal(whichOf('pi', { PATH: dir }, 'linux'), undefined, 'not executable yet')
     chmodSync(join(dir, 'pi'), 0o755)
@@ -104,10 +110,14 @@ test("a harness CLI on PATH is run for its list, a Windows .cmd included, with n
   writeFileSync(file, JSON.stringify({ pi: FILE.pi }))
   const env = { PATH: dir }
   if (process.platform === 'win32') {
-    writeFileSync(join(dir, 'pi.cmd'), `@type "${PI_LIST}"\r\n`)
+    // It lists only when asked with the argument the check passes.
+    writeFileSync(join(dir, 'pi.cmd'), `@if not "%~1"=="--list-models" exit /b 3\r\n@type "${PI_LIST}"\r\n`)
     Object.assign(env, { PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec })
   } else {
-    writeFileSync(join(dir, 'pi'), `#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' "$line"; done < '${PI_LIST}'\n`)
+    writeFileSync(
+      join(dir, 'pi'),
+      `#!/bin/sh\n[ "$1" = --list-models ] || exit 3\nwhile IFS= read -r line; do printf '%s\\n' "$line"; done < '${PI_LIST}'\n`,
+    )
     chmodSync(join(dir, 'pi'), 0o755)
   }
   const out = JSON.parse(execFileSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8', env }))
@@ -141,11 +151,17 @@ test('an unreadable or invalid model file, or a bad argument, exits nonzero', ()
   }
 })
 
-test('the script runs when its path goes through a symlink', () => {
+test('the script runs when its path goes through a symlink', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'models-check-'))
   const file = join(dir, 'models.json')
   writeFileSync(file, JSON.stringify(FILE))
-  symlinkSync(join(root, 'scripts'), join(dir, 'linked'))
+  try {
+    symlinkSync(join(root, 'scripts'), join(dir, 'linked'))
+  } catch (error) {
+    // Windows makes a symlink only with Developer Mode or as an administrator.
+    if (error.code === 'EPERM') return t.skip('this account may not make a symlink')
+    throw error
+  }
   const out = execFileSync(process.execPath, [join(dir, 'linked/models-check.mjs'), '--file', file], { encoding: 'utf8', env: { PATH: dir } })
   assert.equal(JSON.parse(out).skipped.length, 2)
 })
