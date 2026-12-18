@@ -4,8 +4,9 @@
 import { execFileSync } from 'node:child_process'
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, extname, join } from 'node:path'
+import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pathCandidates } from '../hooks/which.ts'
 
 const USAGE = `usage: node scripts/models-check.mjs [--file <models.json>] [--text] [--list <harness>=<file>]...
   --file   the model file (default ~/.claude/agent-fleet/models.json)
@@ -71,27 +72,17 @@ export function compare(harness, entry, listed) {
   return { harness, notListed, sameFamily, thinkingUnsupported, unusedProviders }
 }
 
-// The file a command name runs, searched on PATH as a shell would, with no shell: on Windows also each
-// PATHEXT extension (pi.cmd, codex.exe). undefined when PATH has none.
+// The file a command name runs, searched on PATH as a shell would, with no shell, by the rules the plugin
+// registers its agent types by (hooks/which.ts).
 export function whichOf(command, env = process.env, platform = process.platform) {
   const windows = platform === 'win32'
   const path = (windows ? (env.Path ?? env.PATH) : env.PATH) ?? ''
-  // PATHEXT is upper case and Windows names match in any case; the lower-case name goes first, as files are named.
-  const listed = windows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : []
-  const exts = ['', ...new Set(listed.flatMap((ext) => [ext.toLowerCase(), ext]))]
-  // Windows lets a PATH entry be quoted ("C:\Program Files\x"); the quotes are not part of the folder.
-  const dirs = path
-    .split(windows ? ';' : delimiter)
-    .map((dir) => (windows ? dir.replace(/^"(.*)"$/, '$1') : dir))
-    .filter(Boolean)
-  for (const dir of dirs)
-    for (const ext of exts) {
-      const file = join(dir, `${command}${ext}`)
-      try {
-        // Windows runs no file without an extension; elsewhere a file must be executable to run.
-        if (statSync(file).isFile() && (windows ? ext !== '' : isExecutable(file))) return file
-      } catch {}
-    }
+  for (const file of pathCandidates(command, path, env.PATHEXT, windows)) {
+    try {
+      // Windows takes the extension as leave to run; elsewhere this user must be allowed to.
+      if (statSync(file).isFile() && (windows || isExecutable(file))) return file
+    } catch {}
+  }
   return undefined
 }
 

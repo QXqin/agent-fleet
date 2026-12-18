@@ -1,3 +1,4 @@
+import type { SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 import { pi } from '../../hooks/adapters/pi'
 import { arrange, gateLoads, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
@@ -190,6 +191,28 @@ test('the session registers an agent type for each harness on PATH', async ($, o
   })
   await $.session.start({ cwd: '/', surface: null, isInteractive: false })
   expect(seen).toEqual(['pi'])
+})
+
+test('on Windows the session finds a CLI as the model file check does: by PATHEXT, in a quoted PATH entry', async ($, on) => {
+  const seen: unknown[] = []
+  const asked: string[] = []
+  mock.env(on, { PATH: 'C:\\bin;"C:\\Program Files\\pi"', PATHEXT: '.COM;.EXE;.CMD', HOME: 'C:\\Users\\u' })
+  on('session.info', () => ({ value: { platform: 'windows' } as unknown as SessionInfo }))
+  on('fs.stat', (_, e) => {
+    asked.push(e.path)
+    // The engine may resolve the path further; its end is what was asked for.
+    if (!e.path.replace(/\\/g, '/').endsWith('Program Files/pi/pi.cmd')) throw new Error('ENOENT')
+    return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('agent.register', (_, e) => {
+    seen.push(e.name)
+    return { value: { agent: `fleet:${e.name}` } }
+  })
+  await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+  expect(seen).toEqual(['pi'])
+  // No extensionless name on Windows, and no quotes in a path.
+  expect(asked.some((path) => /[\\/]pi$/.test(path) || path.includes('"'))).toBe(false)
 })
 
 test('pi needs a current Node too, for the step server, and says so instead of running', async ($, on) => {

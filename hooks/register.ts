@@ -12,19 +12,22 @@ import { defaultModel, modelOf, promptOf } from './prompt'
 import { createRecord, recordOf, updateRecord } from './record'
 import { sendMessage, steer, typed } from './steer'
 import { adapterOf, turnStep } from './turn'
+import { pathCandidates } from './which'
 import type { Resuming, World } from './world'
 
 // Only harnesses installed at session start get an agent type: each description rides on every request.
-async function onPath($: Pick<EngineInterface, 'env' | 'fs'>, bin: string): Promise<boolean> {
+// Looked for as the model file check looks (hooks/which.ts): on Windows by PATHEXT, quoted entries too.
+// Elsewhere a file is enough: the engine reports no mode, and the run says so when it cannot start it.
+async function onPath($: Pick<EngineInterface, 'env' | 'fs' | 'session'>, bin: string): Promise<boolean> {
   const path = (await $.env.get('PATH')) ?? ''
-  const dirs = path.split(path.includes(';') ? ';' : ':').filter(Boolean)
+  const platform = (await $.session.info().catch(() => undefined))?.platform
+  const windows = platform === undefined ? path.includes(';') : platform === 'windows'
+  const pathext = windows ? await $.env.get('PATHEXT') : undefined
   const found = await Promise.all(
-    dirs.flatMap((dir) =>
-      [bin, `${bin}.exe`].map((name) =>
-        $.fs.stat(`${dir}/${name}`).then(
-          (s) => s.kind === 'file',
-          () => false,
-        ),
+    pathCandidates(bin, path, pathext, windows).map((file) =>
+      $.fs.stat(file).then(
+        (s) => s.kind === 'file',
+        () => false,
       ),
     ),
   )
