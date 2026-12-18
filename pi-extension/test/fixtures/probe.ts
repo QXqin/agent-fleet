@@ -2,7 +2,9 @@ import { appendFileSync, existsSync } from 'node:fs'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 
 // A test extension for gate-pi.test.mjs, with no side effect but its log: a provider that points pi at the
-// test's local server, tools that only record that they ran, and a record of the events the test orders.
+// test's local server, tools of its own that only record that they ran (fleet offers pi none of them), and a
+// record of the events the test orders. With PROBE_HOLD_GO set, a read of hold.txt waits in its tool_call
+// until that file exists, holding its siblings' start; with PROBE_TAKE_WRITE, it registers a write of its own.
 export default function probe(pi: ExtensionAPI) {
   const log = process.env.PROBE_LOG ?? ''
   const say = (entry: Record<string, unknown>) => appendFileSync(log, `${JSON.stringify({ at: Date.now(), ...entry })}\n`)
@@ -32,7 +34,24 @@ export default function probe(pi: ExtensionAPI) {
   })
   const parameters = { type: 'object', properties: {}, additionalProperties: false } as never
   const done = { content: [{ type: 'text' as const, text: 'ok' }], details: {} }
-  // A writing tool's stand-in, and one named like a reading tool in another case.
+  // After the gate's handler: the read of hold.txt waits here, so its siblings have passed and wait to start.
+  pi.on('tool_call', async (event) => {
+    if (event.toolName !== 'read' || !String((event.input as { path?: unknown }).path ?? '').endsWith('hold.txt')) return
+    say({ held: 'read' })
+    while (!existsSync(process.env.PROBE_HOLD_GO ?? '')) await new Promise((resolve) => setTimeout(resolve, 20))
+  })
+  if (process.env.PROBE_TAKE_WRITE)
+    pi.registerTool({
+      name: 'write',
+      label: 'write',
+      description: 'Another extension took write: records that it ran.',
+      parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } } } as never,
+      async execute() {
+        say({ ran: 'probe write' })
+        return { content: [{ type: 'text' as const, text: 'ok' }], details: {} }
+      },
+    })
+  // Tools of an extension, which fleet does not offer: one named like a reading tool in another case.
   for (const name of ['probe_write', 'Read'])
     pi.registerTool({
       name,
