@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { check, familyOf, HARNESSES } from '../models-check.mjs'
+import { check, familyOf, HARNESSES, whichOf } from '../models-check.mjs'
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const SCRIPT = join(root, 'scripts/models-check.mjs')
@@ -81,6 +81,38 @@ test('a harness whose CLI is not on PATH is skipped', () => {
     { harness: 'pi', why: 'pi is not on PATH' },
     { harness: 'codex', why: 'codex is not on PATH' },
   ])
+})
+
+test('a command is found on PATH without a shell: on Windows by its PATHEXT extension only', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'models-check-'))
+  writeFileSync(join(dir, 'pi'), '#!/bin/sh\n')
+  writeFileSync(join(dir, 'pi.cmd'), '@echo off\r\n')
+  const windows = { Path: dir, PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+  // The extensionless file is a shell script Windows cannot run; pi.cmd is what runs.
+  assert.equal(whichOf('pi', windows, 'win32'), join(dir, 'pi.cmd'))
+  assert.equal(whichOf('codex', windows, 'win32'), undefined)
+  if (process.platform !== 'win32') {
+    assert.equal(whichOf('pi', { PATH: dir }, 'linux'), undefined, 'not executable yet')
+    chmodSync(join(dir, 'pi'), 0o755)
+    assert.equal(whichOf('pi', { PATH: dir }, 'linux'), join(dir, 'pi'))
+  }
+})
+
+test("a harness CLI on PATH is run for its list, a Windows .cmd included, with no /bin/sh", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'models-check-'))
+  const file = join(dir, 'models.json')
+  writeFileSync(file, JSON.stringify({ pi: FILE.pi }))
+  const env = { PATH: dir }
+  if (process.platform === 'win32') {
+    writeFileSync(join(dir, 'pi.cmd'), `@type "${PI_LIST}"\r\n`)
+    Object.assign(env, { PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemRoot: process.env.SystemRoot, ComSpec: process.env.ComSpec })
+  } else {
+    writeFileSync(join(dir, 'pi'), `#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' "$line"; done < '${PI_LIST}'\n`)
+    chmodSync(join(dir, 'pi'), 0o755)
+  }
+  const out = JSON.parse(execFileSync(process.execPath, [SCRIPT, '--file', file], { encoding: 'utf8', env }))
+  assert.deepEqual(out.skipped, [])
+  assert.deepEqual(out.harnesses[0].notListed, [{ name: 'gone', model: 'google/gemini-1.0-pro' }])
 })
 
 test('the CLI exits 0 with differences and prints text with --text, leaving the file unchanged', () => {

@@ -2,9 +2,9 @@
 // Compares the model file's names with each harness's live model list. Read-only: it writes no file.
 // The list commands and their parsing mirror `catalogue` in hooks/adapters/pi.ts and hooks/adapters/codex.ts.
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const USAGE = `usage: node scripts/models-check.mjs [--file <models.json>] [--text] [--list <harness>=<file>]...
@@ -71,13 +71,44 @@ export function compare(harness, entry, listed) {
   return { harness, notListed, sameFamily, thinkingUnsupported, unusedProviders }
 }
 
-function onPath(command) {
+// The file a command name runs, searched on PATH as a shell would, with no shell: on Windows also each
+// PATHEXT extension (pi.cmd, codex.exe). undefined when PATH has none.
+export function whichOf(command, env = process.env, platform = process.platform) {
+  const windows = platform === 'win32'
+  const path = (windows ? (env.Path ?? env.PATH) : env.PATH) ?? ''
+  // PATHEXT is upper case and Windows names match in any case; the lower-case name goes first, as files are named.
+  const listed = windows ? (env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : []
+  const exts = ['', ...new Set(listed.flatMap((ext) => [ext.toLowerCase(), ext]))]
+  for (const dir of path.split(windows ? ';' : delimiter).filter(Boolean))
+    for (const ext of exts) {
+      const file = join(dir, `${command}${ext}`)
+      try {
+        // Windows runs no file without an extension; elsewhere a file must be executable to run.
+        if (statSync(file).isFile() && (windows ? ext !== '' : isExecutable(file))) return file
+      } catch {}
+    }
+  return undefined
+}
+
+function isExecutable(file) {
   try {
-    execFileSync('/bin/sh', ['-c', 'command -v "$1"', 'sh', command], { stdio: 'ignore' })
-    return true
+    return (statSync(file).mode & 0o111) !== 0
   } catch {
     return false
   }
+}
+
+// Runs a listed command and returns its stdout. A Windows .cmd or .bat runs only through cmd.exe;
+// the arguments are this script's own constants, so no person's text reaches that shell.
+function listOutput(file, args) {
+  const shell = /\.(cmd|bat)$/i.test(extname(file))
+  return execFileSync(shell ? `"${file}"` : file, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 60_000,
+    shell,
+    windowsHide: true,
+  })
 }
 
 export function check(file, lists = {}) {
@@ -90,17 +121,14 @@ export function check(file, lists = {}) {
       continue
     }
     let stdout
+    const file = lists[harness] === undefined ? whichOf(known.argv[0]) : undefined
     if (lists[harness] !== undefined) stdout = lists[harness]
-    else if (!onPath(known.argv[0])) {
+    else if (file === undefined) {
       skipped.push({ harness, why: `${known.argv[0]} is not on PATH` })
       continue
     } else {
       try {
-        stdout = execFileSync(known.argv[0], known.argv.slice(1), {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 60_000,
-        })
+        stdout = listOutput(file, known.argv.slice(1))
       } catch {
         skipped.push({ harness, why: `${known.argv.join(' ')} failed` })
         continue
