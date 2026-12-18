@@ -414,6 +414,8 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
   const models = chosen.model ? await cachedModels($, adapter) : []
   // One record of what the worker did for the whole turn, across the runs an interrupt restarts.
   const did = noActivity()
+  // And one list of what the relay could not guarantee, which a restart must not lose.
+  const notices: string[] = []
   // An interrupted run is followed at once by its message, on the same session.
   for (;;) {
     const session = record.session
@@ -429,6 +431,7 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
       installed,
       models,
       did,
+      notices,
       block,
       guard,
       // Saved the moment the harness issues it: a reload mid-run must not lose the session.

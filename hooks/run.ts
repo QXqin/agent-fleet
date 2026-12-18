@@ -4,7 +4,8 @@ import type { Norm } from './acp/norm'
 import type { Mark } from './acp/steps'
 import type { Adapter, Ask, Mode } from './adapter'
 import { closeChildren, route } from './children'
-import { type Gate, randomHex, readyProof, writeMarker } from './gate'
+import { type Gate, goProof, randomHex, readyProof, writeMarker } from './gate'
+import { privateFolder, sweep } from './private'
 import { shortModelOf, stepOf } from './progress'
 import { nearestModels } from './prompt'
 import { type Activity, countModelCall, finish, noActivity, type Totals } from './report'
@@ -33,17 +34,34 @@ export type RunResult = {
 }
 
 const GATE_MISSING = (name: string) =>
-  `${name} did not run: fleet's gate, which holds each ${name} message to read-only unless it says tools: write, did not report itself loaded. Reinstall or update the fleet plugin, then send the task again.`
+  `${name} did not run: fleet's gate, which holds each ${name} message to read-only unless it says tools: write, did not report itself loaded, so its task never started. Reinstall or update the fleet plugin, then send the task again.`
+const GATE_SILENT = (name: string, seconds: number) =>
+  `${name} did not run: it printed nothing for ${seconds} seconds, so fleet could not check its gate and stopped it before its task started. Send the task again; if this repeats, run ${name} by hand to see why it does not start.`
+const GATE_EXITED = (name: string, why: string) =>
+  `${name} did not run: it exited before fleet's gate reported itself loaded, so its task never started.\n${why}`
+// How long a gated harness may take to print its first line, from its start.
+const GATE_START_MS = 120_000
+// Key files are needed for seconds at the start of a run; one older than this was left by a crash.
+const STALE_KEY_MS = 60 * 60 * 1000
 
-// A run's gate key, in a file under fleet's own folder that only the gate reads; the gate overwrites it
-// with its ready proof at load. undefined: no home, or the file could not be written.
-async function newGate($: Pick<EngineInterface, 'env' | 'fs'>, name: string, agentId: string): Promise<Gate | undefined> {
+// A run's gate key, in a file under fleet's own folder, made this user's alone first (private.ts). The gate
+// overwrites it with its ready proof once loaded, and fleet then with its go proof. A string says why there
+// is none.
+async function newGate(
+  $: Pick<EngineInterface, 'env' | 'fs' | 'process' | 'session' | 'clock'>,
+  name: string,
+  agentId: string,
+): Promise<Gate | string> {
   const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
-  if (!home) return undefined
-  const gate = { key: randomHex(32), file: `${home}/.claude/agent-fleet/gate/${name}-${agentId}-${randomHex(6)}.key` }
+  if (!home) return 'neither HOME nor USERPROFILE is set'
+  const dir = `${home}/.claude/agent-fleet/gate`
+  const closed = await privateFolder($, dir)
+  if (closed !== undefined) return `fleet could not make ${dir} private to you: ${closed}`
+  await sweep($, dir, /\.key$/, STALE_KEY_MS)
+  const gate = { key: randomHex(32), file: `${dir}/${name}-${agentId}-${randomHex(6)}.key` }
   return $.fs.write(gate.file, `${gate.key}\n`).then(
     () => gate,
-    () => undefined,
+    (error: unknown) => `fleet could not write the key under ${dir}: ${String(error)}`,
   )
 }
 
@@ -51,6 +69,7 @@ async function gateReady($: Pick<EngineInterface, 'fs'>, gate: Gate): Promise<bo
   const said = await $.fs.read(gate.file).catch(() => '')
   return said.trim() === `ready ${await readyProof(gate.key)}`
 }
+
 export type RunInput = {
   agentId: string
   choice: Choice
@@ -64,6 +83,7 @@ export type RunInput = {
   installed?: string
   models?: readonly string[] // the harness's offered models, for a refused model's nearest
   did?: Activity // the turn's record of what the worker did, shared by the runs an interrupt restarts
+  notices?: string[] // the turn's notices, shared the same way: a restart keeps the run's before it
   save(session: string): Promise<void>
 }
 
@@ -225,8 +245,8 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
 export async function* run(
   w: World,
   adapter: Adapter,
-  $: Pick<EngineInterface, 'process' | 'clock' | 'plugin' | 'fs' | 'ui' | 'env'>,
-  { agentId, choice, prompt, signal, inbox, session, block = 0, guard, mode, installed, models = [], save, did }: RunInput,
+  $: Pick<EngineInterface, 'process' | 'clock' | 'plugin' | 'fs' | 'ui' | 'env' | 'session'>,
+  { agentId, choice, prompt, signal, inbox, session, block = 0, guard, mode, installed, models = [], save, did, notices }: RunInput,
 ): AsyncGenerator<TurnStepChunk | Mark, RunResult> {
   // The agent list's row for this agent draws these words (the AgentRow hook in register.ts); an empty row
   // leaves the engine's own.
@@ -241,29 +261,42 @@ export async function* run(
   const model = shortModelOf(choice.model)
   const modelled = model ? `${model} · ` : ''
   // A harness whose tools line holds for one message runs only under fleet's gate: the run's key, and a
-  // marker on a prompt whose own tools line allows writing.
+  // marker on a prompt whose own tools line allows writing. A run that cannot have one does not start, and
+  // leaves no inbox behind for a message to be reported delivered to.
   const gated = adapter.toolsPerMessage !== undefined
-  const gate = gated ? await newGate($, adapter.name, agentId) : undefined
-  if (gated && gate === undefined) {
-    const said = `${adapter.name} did not run: fleet could not write the key for its gate under ~/.claude/agent-fleet/gate. Check that folder can be written, then send the task again.`
+  const made = gated ? await newGate($, adapter.name, agentId) : undefined
+  if (typeof made === 'string') {
+    if (inbox) await closeInbox($, inbox, agentId, w.inboxes)
+    const said = `${adapter.name} did not run: ${made}. Fix that, then send the task again.`
     yield new StepWriter(block).say(said)
     return { aborted: false, signed: said, usage: null, block: block + 1 }
   }
+  const gate = made
+  const settingUp = async () => {
+    if (inbox) await closeInbox($, inbox, agentId, w.inboxes)
+    if (gate) await $.fs.remove(gate.file).catch(() => undefined)
+  }
   if (gate && inbox) inbox.gate = { key: gate.key, plan: mode === 'plan', adapter }
-  const marked = gate && choice.tools === 'write' ? `${await writeMarker(gate)}\n${prompt}` : prompt
-  const started = adapter.start({
-    choice,
-    prompt: marked,
-    gate: gate?.file,
-    session,
-    agentId,
-    root: $.plugin.root,
-    inbox: inbox?.path,
-    guard,
-    mode,
-    installed,
-    autoProfile: w.autoProfile,
-  })
+  let started: ReturnType<Adapter['start']>
+  try {
+    started = adapter.start({
+      choice,
+      prompt,
+      gate: gate?.file,
+      session,
+      agentId,
+      root: $.plugin.root,
+      inbox: inbox?.path,
+      guard,
+      mode,
+      installed,
+      autoProfile: w.autoProfile,
+    })
+    if (gate && choice.tools === 'write') started = { ...started, input: `${await writeMarker(gate)}\n${started.input ?? ''}` }
+  } catch (error) {
+    await settingUp()
+    throw error
+  }
   // A tool server the harness starts reads which agent it serves, and on which model.
   const agentName = w.records.get(agentId)?.name
   const told = { ...(agentName ? { FLEET_AGENT_NAME: agentName } : {}), ...(choice.model ? { FLEET_AGENT_MODEL: choice.model } : {}) }
@@ -271,7 +304,7 @@ export async function* run(
   const s: RunState = {
     writer: new StepWriter(block),
     answeredBy: '',
-    notices: [],
+    notices: notices ?? [],
     error: '',
     steered: 0,
     touched: false,
@@ -303,9 +336,16 @@ export async function* run(
   let stderr = ''
   let failure = ''
   row('')
-  const child = $.process.spawn(request)
+  let child: ReturnType<typeof $.process.spawn>
+  try {
+    child = $.process.spawn(request)
+  } catch (error) {
+    await settingUp()
+    throw error
+  }
   const pieces = child[Symbol.asyncIterator]()
   let timer: Timer | undefined
+  let gateTimer: Timer | undefined
   let stopped: 'limit' | 'abort' | 'gate' | undefined
   let gateChecked = gate === undefined
   let exited = false
@@ -315,11 +355,21 @@ export async function* run(
       else signal.addEventListener('abort', () => resolve('abort'), { once: true })
       timer = $.clock.after(w.timeoutMinutes * 60_000, () => resolve('limit'))
     })
+    // A gated harness that prints nothing never gets its go: stopped, its task never started.
+    const silent = new Promise<'silent'>((resolve) => {
+      if (gate) gateTimer = $.clock.after(GATE_START_MS, () => resolve('silent'))
+    })
     for (;;) {
       const first = await Promise.race([
         pieces.next().then((piece) => ({ kind: 'piece' as const, piece })),
         until.then((why) => ({ kind: why })),
+        ...(gateChecked ? [] : [silent.then((why) => ({ kind: why }))]),
       ])
+      if (first.kind === 'silent') {
+        failure = GATE_SILENT(adapter.name, GATE_START_MS / 1000)
+        stopped = 'gate'
+        break
+      }
       if (first.kind !== 'piece') {
         stopped = first.kind
         break
@@ -333,11 +383,20 @@ export async function* run(
         stderr += piece.text
         continue
       }
-      // The gate writes its proof at load, before the harness prints anything and long before a model
-      // answers: a run whose gate has not, stops here.
+      // The handshake (pi-extension/gate.ts): the gate writes its ready proof once loaded, before the harness
+      // prints anything, and holds the task until fleet's go. A run whose gate has not proven itself stops
+      // here, its task never started; else fleet gives the go.
       if (!gateChecked && gate) {
         gateChecked = true
-        if (!(await gateReady($, gate))) {
+        gateTimer?.cancel()
+        const ready = await gateReady($, gate)
+        const went =
+          ready &&
+          (await $.fs.write(gate.file, `${await goProof(gate.key)}\n`).then(
+            () => true,
+            () => false,
+          ))
+        if (!went) {
           failure = GATE_MISSING(adapter.name)
           stopped = 'gate'
           break
@@ -382,6 +441,7 @@ export async function* run(
       )
         s.writer.report = 'Compacted the conversation.'
       if (known !== undefined) failure = known.message
+      else if (!gateChecked) failure = GATE_EXITED(adapter.name, stderr.replace(ANSI, '').trim() || '(no stderr)')
       else if (s.error) failure = `${adapter.name}'s model call failed: ${s.error}`
       else if (exit.code !== 0 || !s.writer.report.trim()) {
         const why = stderr.replace(ANSI, '').trim() || '(no stderr)'
@@ -410,12 +470,13 @@ export async function* run(
     // awaited, so a child slow to go cannot hold up the rest.
     if (!exited) void Promise.resolve(pieces.return?.(undefined as never)).catch(() => {})
     timer?.cancel()
+    gateTimer?.cancel()
     w.activity.delete(agentId)
     // Its subagents ran in the harness: nothing more can come from them.
     closeChildren(w, agentId, stopped === undefined ? undefined : 'the harness run was stopped')
     row('')
     if (inbox) await closeInbox($, inbox, agentId, w.inboxes)
-    // The key is spent with the run; the gate overwrote it with its proof at load.
+    // The key is spent with the run; the gate overwrote it with its proof at load, and fleet with its go.
     if (gate) await $.fs.remove(gate.file).catch(() => undefined)
   }
   yield* closeOpen(

@@ -1,7 +1,8 @@
 import type { EngineInterface, MatchedHook } from 'claude-code'
 import { unhidden } from './acp/text'
 import type { Ask, PromptAdapter } from './adapter'
-import { type Gate, writeMarker } from './gate'
+import { type Gate, randomHex, writeMarker } from './gate'
+import { privateFolder, sweep } from './private'
 import { promptOf } from './prompt'
 import type { World } from './world'
 
@@ -19,6 +20,7 @@ export type Inbox = {
   interrupt?: string
   gate?: Pick<Gate, 'key'> & { readonly plan: boolean; readonly adapter: PromptAdapter }
   writing?: Promise<void>
+  closed?: true // its run has ended: nothing more is written to it, and a message is not delivered
 }
 
 const INTERRUPT = /^interrupt:[ \t]*/i
@@ -27,8 +29,11 @@ export const steerDelivered = (name: string) => `Delivered to the running ${name
 export const interruptDelivered = (name: string) =>
   `Interrupting the running ${name} agent: it stops its current step, then takes this message.`
 
+// Inbox files a crash left: an inbox lives as long as its run, which a day outlasts.
+const STALE_INBOX_MS = 24 * 60 * 60 * 1000
+
 export async function openInbox(
-  $: Pick<EngineInterface, 'env' | 'fs'>,
+  $: Pick<EngineInterface, 'env' | 'fs' | 'process' | 'session' | 'clock'>,
   name: string,
   agentId: string,
   inboxes: Map<string, Inbox>,
@@ -37,7 +42,13 @@ export async function openInbox(
   // folder and write steers or a symlink (fs.write follows links). No usable home: no steering.
   const home = (await $.env.get('HOME')) || (await $.env.get('USERPROFILE'))
   if (!home) return undefined
-  const inbox: Inbox = { name, path: `${home}/.claude/agent-fleet/inbox/${name}-${agentId}.jsonl`, lines: [], steers: [], interrupts: [] }
+  const dir = `${home}/.claude/agent-fleet/inbox`
+  // A steer may carry a write marker: the folder is this user's alone. A folder that cannot be made so
+  // still takes the run's messages, as before; the marker is spent at its first use either way.
+  await privateFolder($, dir)
+  await sweep($, dir, /\.jsonl$/, STALE_INBOX_MS)
+  // A file of this run's own: a write the run before it left unfinished lands in that run's file.
+  const inbox: Inbox = { name, path: `${dir}/${name}-${agentId}-${randomHex(6)}.jsonl`, lines: [], steers: [], interrupts: [] }
   const opened = await $.fs.write(inbox.path, '').then(
     () => true,
     () => false,
@@ -47,14 +58,20 @@ export async function openInbox(
   return inbox
 }
 
+// The run has ended: no message is taken any more, the ones on their way are written, then the file goes.
+// Only this inbox leaves the map: a new run of the agent may have its own there already.
 export async function closeInbox(
   $: Pick<EngineInterface, 'fs'>,
   inbox: Inbox,
   agentId: string,
   inboxes: Map<string, Inbox>,
 ): Promise<void> {
-  inboxes.delete(agentId)
-  await $.fs.write(inbox.path, '').catch(() => {})
+  inbox.closed = true
+  if (inboxes.get(agentId) === inbox) inboxes.delete(agentId)
+  await inbox.writing
+  await Promise.resolve()
+    .then(() => $.fs.remove(inbox.path))
+    .catch(() => {})
 }
 
 // The steers the harness had not taken, as they were sent: an interrupt line is an object the harness
@@ -80,8 +97,9 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
     const named = (await $.agent.list()).find((a) => a.name === to)
     inbox = named === undefined ? undefined : w.inboxes.get(named.id)
   }
-  // An idle-notice subscription is the engine's to keep, so the call goes on to it.
-  if (inbox === undefined || message === undefined || e.notify_when_idle) return next(e)
+  // An idle-notice subscription is the engine's to keep, so the call goes on to it; so does a message for an
+  // agent whose run has ended, which the engine delivers as a follow-up.
+  if (inbox === undefined || inbox.closed || message === undefined || e.notify_when_idle) return next(e)
   const interrupted = await steer($, inbox, message)
   return { result: { success: true, message: interrupted ? interruptDelivered(inbox.name) : steerDelivered(inbox.name) } }
 }
@@ -89,6 +107,7 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
 // A message for a running harness, into its inbox: a steer, or with `interrupt:` an interrupt, whose
 // message runs next. True for an interrupt.
 export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean> {
+  if (inbox.closed) throw new Error('its run has ended')
   const asked = INTERRUPT.test(message) ? message.replace(INTERRUPT, '') : undefined
   if (asked !== undefined) {
     inbox.interrupts.push(asked)
@@ -103,6 +122,7 @@ export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, messag
         ? `${await writeMarker(gate)}\n${message}`
         : message
     // Taken before the write: a typed message and a SendMessage at once would otherwise drop one another.
+    if (inbox.closed) return
     inbox.lines = [...inbox.lines, JSON.stringify(asked === undefined ? marked : { interrupt: asked })]
     await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join(''))
   })
@@ -178,6 +198,12 @@ export async function allowUnasked($: Pick<EngineInterface, 'fs'>, inbox: Inbox,
 }
 
 async function writeAnswer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, ask: Ask, optionId: string | null): Promise<void> {
-  inbox.lines = [...inbox.lines, JSON.stringify({ answer: ask.id, optionId })]
-  await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join('')).catch(() => {})
+  // In turn with the steers, and never into the inbox of a run that has ended.
+  const done = (inbox.writing ?? Promise.resolve()).then(async () => {
+    if (inbox.closed) return
+    inbox.lines = [...inbox.lines, JSON.stringify({ answer: ask.id, optionId })]
+    await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join(''))
+  })
+  inbox.writing = done.catch(() => undefined)
+  await done.catch(() => {})
 }

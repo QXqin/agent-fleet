@@ -2,7 +2,7 @@ import { expect, mock, type TestBody, test } from 'claude-code/testing'
 
 import { CODEX_PROJECT_CONFIG_OFF_NOTE, CODEX_READ_ONLY_NOTE, CODEX_WORKER_NOTE, codexMode, codexModel } from '../../hooks/adapters/codex'
 import { WORKER_NOTE_BREAK } from '../../hooks/turn'
-import { AGENT, agentStore, PIN_FILE, PIN_PATH, ROOT, runTurn, STEP, taskOf } from '../helpers'
+import { AGENT, agentStore, inboxOf, isInbox, PIN_FILE, PIN_PATH, ROOT, runTurn, STEP, taskOf } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
 type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string> }
@@ -125,6 +125,8 @@ function arrange(
       o.installs?.push({ argv: [...e.argv], cwd: e.init?.cwd })
       return ran('', o.npm ?? 0)
     }
+    // fleet makes its run-file folders private (hooks/private.ts): not a listing.
+    if (e.argv[0] === 'chmod' || e.argv[0] === 'icacls') return ran('')
     o.listed?.push([...e.argv])
     o.listedIn?.push(e.init?.cwd)
     return ran(o.mcp?.stdout ?? '[]', o.mcp?.exitCode ?? 0)
@@ -193,7 +195,7 @@ test('a codex agent runs codex-acp behind the relay, with its prompt on stdin', 
     RELAY_POLICY: 'ask',
     RELAY_AGENT_MODE: 'workspace-write',
     CODEX_PATH: 'codex',
-    RELAY_INBOX: '/home/u/.claude/agent-fleet/inbox/codex-a1.jsonl',
+    RELAY_INBOX: inboxOf('codex'),
     RELAY_STEER: 'steering',
   })
 })
@@ -391,7 +393,7 @@ test('in bypass mode, the requests the relay reports denied open no dialog, writ
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(asked).toEqual([])
-  expect(writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl') && w.text.includes('answer'))).toEqual([])
+  expect(writes.filter((w) => isInbox('codex', w.path) && w.text.includes('answer'))).toEqual([])
   expect(result.answer).toContain(`codex was denied permission to:\n- run \`${WRITE_OUTSIDE}\`\n- run \`git commit -m done\``)
 })
 
@@ -402,7 +404,7 @@ test("codex's permission question reaches the person, and their choice goes to t
   arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ASK, ...CAPTURED.slice(10)]) }, { writes, answer: 'Yes', asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
-  const inbox = writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl')).flatMap((w) => w.text.split('\n'))
+  const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
   expect(inbox).toContain(JSON.stringify({ answer: '7-k1-1', optionId: 'approved' }))
   // The whole command, line breaks shown, and codex's own names for its choices; never an "always",
   // which would amend codex's own rules beyond this run.
@@ -448,7 +450,7 @@ test('a dismissed or unanswered question is a deny', async ($, on) => {
   arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ASK, ...CAPTURED.slice(10)]) }, { writes, answer: 'reject' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
-  const inbox = writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl')).flatMap((w) => w.text.split('\n'))
+  const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
   expect(inbox).toContain(JSON.stringify({ answer: '7-k1-1', optionId: 'abort' }))
 })
 
@@ -725,7 +727,7 @@ test('a plain git add is allowed once without a dialog, and shown as a step of i
   arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', 'git add sum.py'), ...CAPTURED.slice(10)]) }, { writes, asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { chunks, result } = await runTurn($)
-  const inbox = writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl')).flatMap((w) => w.text.split('\n'))
+  const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
   expect(inbox).toContain(JSON.stringify({ answer: 'g-1', optionId: 'approved' }))
   expect(asked).toEqual([])
   expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title === 'Allowed without asking: run `git add sum.py`')).toBe(true)
@@ -744,7 +746,7 @@ test('a git push still reaches the dialog', async ($, on) => {
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(asked[0]).toBe('codex wants to run `git push`. Allow it?')
-  const inbox = writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl')).flatMap((w) => w.text.split('\n'))
+  const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
   expect(inbox).toContain(JSON.stringify({ answer: 'g-1', optionId: 'abort' }))
   expect(result.answer).toContain('codex was denied permission to:\n- run `git push`')
 })

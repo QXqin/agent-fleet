@@ -8,9 +8,12 @@ import {
   ENV,
   hang,
   hold,
+  INBOX_FILE,
+  isInbox,
   lines,
   node,
   pinRead,
+  removed,
   run,
   runTurn,
   SID,
@@ -21,7 +24,6 @@ import {
   type Write,
 } from './helpers'
 
-const INBOX = '/home/u/.claude/agent-fleet/inbox/codex-a1.jsonl'
 const DELIVERED = 'Delivered to the running codex agent; codex reads it at its next step.'
 type TestOn = Parameters<TestBody>[1]
 
@@ -76,7 +78,7 @@ test('a SendMessage to a live codex agent is steered into its inbox', async ($, 
   await clock.settle()
   const delivered = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'also do B', tool_use_id: 't' })
   expect(delivered.result).toEqual({ success: true, message: DELIVERED })
-  expect(writes.at(-1)?.path).toBe(INBOX)
+  expect(isInbox('codex', writes.at(-1)?.path ?? '')).toBe(true)
   expect(writes.at(-1)?.text.split('\n')).toContain(JSON.stringify('also do B'))
   await clock.advance(30 * 60 * 1000)
   await pending
@@ -109,7 +111,7 @@ test("a message typed into a running codex agent's view is steered into its inbo
   const pending = run($)
   await clock.settle()
   await $.session.append(QUEUED('a1', 'also do B\non two lines'))
-  expect(writes.at(-1)?.path).toBe(INBOX)
+  expect(isInbox('codex', writes.at(-1)?.path ?? '')).toBe(true)
   expect(writes.at(-1)?.text.split('\n')).toContain(JSON.stringify('also do B\non two lines'))
   await $.session.append(QUEUED('a1', 'interrupt: stop and do C'))
   expect(writes.at(-1)?.text.split('\n')).toContain(JSON.stringify({ interrupt: 'stop and do C' }))
@@ -179,7 +181,7 @@ test('a SendMessage that asks for an idle notice goes on to the engine', async (
   await pending
 })
 
-test('the inbox is cleared when the codex run ends', async ($, on) => {
+test('the inbox is removed when the codex run ends', async ($, on) => {
   const clock = mock.clock(on)
   const spawns: Spawn[] = []
   const writes: Write[] = []
@@ -191,7 +193,8 @@ test('the inbox is cleared when the codex run ends', async ($, on) => {
   expect(writes.at(-1)?.text).toContain('also do B')
   await clock.advance(30 * 60 * 1000)
   await pending
-  expect(writes.at(-1)).toEqual({ path: INBOX, text: '' })
+  // Removed, not emptied: the next run has a file of its own.
+  expect(removed(on).filter((path) => isInbox('codex', path))).toHaveLength(1)
 })
 
 test('a steer codex consumed is not reported as undelivered', async ($, on) => {
@@ -275,7 +278,7 @@ test('USERPROFILE stands in for HOME', async ($, on) => {
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const pending = run($)
   await clock.settle()
-  expect(spawns[0]?.env?.RELAY_INBOX).toBe('C:/Users/u/.claude/agent-fleet/inbox/codex-a1.jsonl')
+  expect(spawns[0]?.env?.RELAY_INBOX).toMatch(INBOX_FILE('codex', 'C:/Users/u'))
   await clock.advance(30 * 60 * 1000)
   await pending
 })
@@ -327,6 +330,50 @@ test('an interrupt: message that ends the codex run reruns it on the same sessio
   const blocks = chunks.filter((c) => c.kind === 'text' || c.kind === 'thinking').map((c) => (c as { index: number }).index)
   expect(blocks).toEqual([...blocks].sort((a, b) => a - b))
   expect(chunks.some((c) => c.kind === 'text' && c.text.includes('▸ interrupted'))).toBe(true)
+})
+
+const NOTICE = { relay: 'notice', message: "fleet could not end this run's processes (taskkill exited 1); check for ones left running." }
+
+test("a notice from the run an interrupt replaced still ends the turn's answer, once", async ($, on) => {
+  const clock = mock.clock(on)
+  const spawns: Spawn[] = []
+  const writes: Write[] = []
+  let interrupted!: () => void
+  const asked = new Promise<void>((resolve) => {
+    interrupted = resolve
+  })
+  codexWorld(on, ENV, (write) => {
+    writes.push(write)
+    if (write.text.includes('"interrupt"')) interrupted()
+  })
+  const call = {
+    sessionId: SID,
+    update: { toolCallId: 'exec-1', title: 'sleep 30', kind: 'execute', status: 'in_progress', content: [], sessionUpdate: 'tool_call' },
+  }
+  on('process.spawn', async function* (_, e) {
+    spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+    if (spawns.length === 1) {
+      yield { stream: 'stdout' as const, text: `${[NOTICE, ...START, call].map((event) => JSON.stringify(event)).join('\n')}\n` }
+      await asked
+      // The relay exits without reporting the interrupt as run, so the core runs it.
+      return { value: { code: 1, signal: null } }
+    }
+    yield { stream: 'stdout' as const, text: `${JSON.stringify(NOTICE)}\n${lines}` }
+    return { value: { code: 0, signal: null } }
+  })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const pending = runTurn($)
+  await clock.settle()
+  await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'also do B', tool_use_id: 's' })
+  const sent = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'interrupt: stop and do C', tool_use_id: 'i' })
+  expect(sent.result).toEqual({
+    success: true,
+    message: 'Interrupting the running codex agent: it stops its current step, then takes this message.',
+  })
+  expect(writes.find((w) => w.text.includes('"interrupt"'))?.text.split('\n')).toContain(JSON.stringify({ interrupt: 'stop and do C' }))
+  const { result } = await pending
+  expect(spawns).toHaveLength(2)
+  expect(result.answer.split(NOTICE.message)).toHaveLength(2)
 })
 
 test('a plain steer is still a steer, and only steers are named as undelivered', async ($, on) => {

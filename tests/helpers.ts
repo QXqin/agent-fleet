@@ -108,7 +108,7 @@ export async function runTurn($: TestDollar, step: typeof STEP = STEP) {
 
 export function expectCodexSpawn(spawn: Spawn | undefined, root: string) {
   expect(spawn?.argv).toEqual(['node', `${root}/relay/relay.mjs`, '--', 'node', ENTRY])
-  expect(spawn?.env).toMatchObject({ RELAY_INBOX: '/home/u/.claude/agent-fleet/inbox/codex-a1.jsonl', CODEX_PATH: 'codex' })
+  expect(spawn?.env).toMatchObject({ RELAY_INBOX: inboxOf('codex'), CODEX_PATH: 'codex' })
 }
 
 export const ENV = { TMPDIR: '/tmp', HOME: '/home/u' }
@@ -119,6 +119,9 @@ export const ENV = { TMPDIR: '/tmp', HOME: '/home/u' }
 const GATE_KEY = /[\\/]gate[\\/][^\\/]+\.key$/
 const gateLoaded = new WeakMap<object, boolean>()
 const gateKeys = new WeakMap<object, Map<string, string>>()
+const removedBy = new WeakMap<object, string[]>()
+// The files a test's run removed: its inbox and its gate key, at the run's end.
+export const removed = (on: TestOn) => removedBy.get(on) ?? []
 export const gateLoads = (on: TestOn, loads: boolean) => void gateLoaded.set(on, loads)
 // The marker fleet put on a prompt or a steer, or undefined: the gate checks the mac.
 export const MARKED = /^fleet-gate: write [0-9a-f]{32} [0-9a-f]{64}\n/
@@ -135,6 +138,12 @@ export function bottom(on: TestOn, writes?: Write[] | 'reject', env: Record<stri
     if (GATE_KEY.test(e.path)) gates.set(e.path, e.text.trim())
     return { value: undefined }
   })
+  const gone: string[] = []
+  removedBy.set(on, gone)
+  on('fs.remove', (_, e) => {
+    gone.push(e.path)
+    return { value: undefined }
+  })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', (_, e, next) => next(e))
   node(on, version)
@@ -149,11 +158,26 @@ export function bottom(on: TestOn, writes?: Write[] | 'reject', env: Record<stri
   return agentStore(on, { a1: { harness: 'codex' } })
 }
 
+// A run's inbox: its own file under the private inbox folder, named for the harness, the agent and the run.
+export const INBOX_FILE = (harness: string, home = '/home/u') =>
+  new RegExp(`^${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\.claude/agent-fleet/inbox/${harness}-a1-[0-9a-f]{12}\\.jsonl$`)
+export const inboxOf = (harness: string, home?: string) => expect.stringMatching(INBOX_FILE(harness, home))
+export const isInbox = (harness: string, path: string) => INBOX_FILE(harness).test(path)
+
+// The commands that made fleet's folders private, by test.
+export const privateCalls = new WeakMap<object, string[][]>()
+// Tests whose folders cannot be made private.
+export const privateFails = new WeakSet<object>()
 // Every harness checks Node first, for the step server: a current one, and anything else run passes on.
 export const NODE = { exitCode: 0, stdout: '26.12.1\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
 export function node(on: TestOn, version = NODE.stdout) {
   on('process.run', (_, e, next) => {
     if (e.argv[0] === 'node') return { value: { ...NODE, stdout: version } }
+    // fleet makes its run-file folders private (hooks/private.ts).
+    if (e.argv[0] === 'chmod' || e.argv[0] === 'icacls') {
+      privateCalls.get(on)?.push([...e.argv])
+      return { value: { ...NODE, stdout: '', exitCode: privateFails.has(on) ? 1 : 0, stderr: privateFails.has(on) ? 'denied' : '' } }
+    }
     return next(e)
   })
 }
@@ -235,7 +259,8 @@ export function testWorld(given: Partial<World> = {}): World {
     starting: new Set(),
     resuming: new Map(),
     resumes: 0,
-    turnStarts: new Map(),
+    turnTerms: new Map(),
+    spawnWatch: new Set(),
     records: new Map(),
     installs: new Map(),
     others: new Set(),

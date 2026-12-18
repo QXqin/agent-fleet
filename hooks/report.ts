@@ -113,7 +113,8 @@ export function finish(args: {
   // What fleet could not guarantee about the run, such as its processes' cleanup: said whether the run
   // answered or failed, as a failed run is when it matters most.
   if (args.notices.length > 0) {
-    const said = args.notices.join('\n')
+    // Once each: the runs an interrupt restarts share the turn's notices.
+    const said = [...new Set(args.notices)].join('\n')
     report = `${report.trim()}\n\n${said}`
     say(`\n\n${said}`)
   }
