@@ -10470,6 +10470,17 @@ if (bin === void 0) fail("usage: relay.mjs -- <agent command...>");
 var policy = process.env.RELAY_POLICY ?? "deny";
 if (!["allow", "deny", "ask"].includes(policy)) fail(`RELAY_POLICY must be allow, deny or ask, not ${policy}`);
 var cwd = process.cwd();
+var readAddDirs = () => {
+  let parsed;
+  try {
+    parsed = JSON.parse(process.env.RELAY_ADD_DIRS || "[]");
+  } catch {
+    return fail("RELAY_ADD_DIRS is not a JSON array");
+  }
+  if (!Array.isArray(parsed) || !parsed.every((dir) => typeof dir === "string" && dir.length > 0))
+    return fail("RELAY_ADD_DIRS must be a JSON array of folder paths");
+  return parsed;
+};
 var prompt = await new Promise((resolve) => {
   let text = "";
   process.stdin.setEncoding("utf8");
@@ -10554,8 +10565,12 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
     protocolVersion: PROTOCOL_VERSION,
     clientCapabilities: CAPABILITIES
   });
+  const addDirs = readAddDirs();
+  const roots = addDirs.length > 0 ? { additionalDirectories: addDirs } : {};
+  if (addDirs.length > 0 && !init.agentCapabilities?.sessionCapabilities?.additionalDirectories)
+    fail("the agent does not take additional folders (ACP additionalDirectories), so a writable line cannot be honoured");
   const resume = process.env.RELAY_SESSION;
-  const opened = resume ? await ctx.request(methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [] }).catch((error2) => {
+  const opened = resume ? await ctx.request(methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [], ...roots }).catch((error2) => {
     const message = reason(error2);
     const data = JSON.stringify(error2?.data ?? "");
     if (!/not found/i.test(`${message} ${data}`)) return fail(`could not resume the session: ${message}`);
@@ -10563,7 +10578,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
     process.stderr.write(`acp relay: session lost: ${message}
 `);
     return process.exit(1);
-  }) : await ctx.request(methods.agent.session.new, { cwd, mcpServers: [] });
+  }) : await ctx.request(methods.agent.session.new, { cwd, mcpServers: [], ...roots });
   const sessionId = resume ?? opened.sessionId;
   out({ relay: "session", sessionId, cwd });
   cancel = async () => {

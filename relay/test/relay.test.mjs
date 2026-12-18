@@ -23,13 +23,13 @@ test("an agent's error keeps the cause its data carries, not only 'Internal erro
 // The relay attaches an image only by a path from /, as Claude's screenshots are named on macOS and Linux.
 const posixPaths = { skip: process.platform === 'win32' ? 'the relay attaches only paths from /, which Windows paths are not' : false }
 
-const said = (input, cwd = process.cwd()) => {
+const said = (input, cwd = process.cwd(), env = {}) => {
   const run = spawnSync('node', [relay, '--', 'node', agent], {
     input,
     cwd,
     encoding: 'utf8',
     timeout: 20_000,
-    env: { ...process.env, FAKE_ECHO: '1' },
+    env: { ...process.env, FAKE_ECHO: '1', ...env },
   })
   const text = run.stdout
     .split('\n')
@@ -38,6 +38,29 @@ const said = (input, cwd = process.cwd()) => {
     .find((e) => e.update?.sessionUpdate === 'agent_message_chunk')?.update.content.text
   return JSON.parse(text)
 }
+
+test("the session opens in the relay's own folder, with the writable folders it was given", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'relay-folder-')))
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'relay-extra-')))
+  assert.deepEqual(said('hi', dir, { FAKE_ROOTS: '1', RELAY_ADD_DIRS: JSON.stringify([extra]) }).opened, {
+    cwd: dir,
+    additionalDirectories: [extra],
+  })
+  // None given: none asked for, from any agent.
+  assert.deepEqual(said('hi', dir).opened, { cwd: dir })
+})
+
+test('writable folders for an agent that does not take them fail the run, before any session', () => {
+  const run = spawnSync('node', [relay, '--', 'node', agent], {
+    input: 'hi',
+    encoding: 'utf8',
+    timeout: 20_000,
+    env: { ...process.env, FAKE_ECHO: '1', RELAY_ADD_DIRS: JSON.stringify([tmpdir()]) },
+  })
+  assert.equal(run.status, 1)
+  assert.match(run.stderr, /does not take additional folders/)
+  assert.ok(!run.stdout.includes('"relay":"session"'), run.stdout)
+})
 
 test('the relay offers streamed command output, no terminal of its own, and no plan capability', () => {
   const { offered } = said('hi')

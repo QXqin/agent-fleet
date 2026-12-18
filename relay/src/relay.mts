@@ -14,6 +14,10 @@
 //   RELAY_CONFIG      a JSON object of other config options to set, such as {"reasoning_effort": "high"}
 //   RELAY_POLICY      how permission requests are answered: allow, deny (the default; each denial is printed
 //                     as a denied line) or ask (every request goes to the plugin)
+//   RELAY_ADD_DIRS    a JSON array of absolute folders the session may also write, beside its working folder
+//                     (ACP additionalDirectories, on session/new and session/load); an agent that does not
+//                     offer them fails the run
+// The session's working folder is the relay's own (the plugin starts it there).
 // Prints each ACP session update as received, and {"relay": ...} lines for its own events; on Windows, a
 // blank line every few seconds.
 import { spawn, spawnSync } from 'node:child_process'
@@ -153,6 +157,18 @@ if (bin === undefined) fail('usage: relay.mjs -- <agent command...>')
 const policy = (process.env.RELAY_POLICY ?? 'deny') as Policy
 if (!['allow', 'deny', 'ask'].includes(policy)) fail(`RELAY_POLICY must be allow, deny or ask, not ${policy}`)
 const cwd = process.cwd()
+// RELAY_ADD_DIRS, read when the session opens.
+const readAddDirs = (): string[] => {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(process.env.RELAY_ADD_DIRS || '[]')
+  } catch {
+    return fail('RELAY_ADD_DIRS is not a JSON array')
+  }
+  if (!Array.isArray(parsed) || !parsed.every((dir) => typeof dir === 'string' && dir.length > 0))
+    return fail('RELAY_ADD_DIRS must be a JSON array of folder paths')
+  return parsed as string[]
+}
 
 const prompt = await new Promise<string>((resolve) => {
   let text = ''
@@ -262,9 +278,15 @@ const result = await acp
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: CAPABILITIES,
     })
+    // Folders the session may also write: only from an agent that says it takes them, else the run fails
+    // rather than run without what the task was promised, or with an agent that ignores them.
+    const addDirs = readAddDirs()
+    const roots = addDirs.length > 0 ? { additionalDirectories: addDirs } : {}
+    if (addDirs.length > 0 && !init.agentCapabilities?.sessionCapabilities?.additionalDirectories)
+      fail('the agent does not take additional folders (ACP additionalDirectories), so a writable line cannot be honoured')
     const resume = process.env.RELAY_SESSION
     const opened = resume
-      ? await ctx.request(acp.methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [] }).catch((error: unknown) => {
+      ? await ctx.request(acp.methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [], ...roots }).catch((error: unknown) => {
           const message = reason(error)
           const data = JSON.stringify((error as { data?: unknown })?.data ?? '')
           // Only a session the agent no longer has is lost; anything else (auth, a crash) is a failure.
@@ -273,7 +295,7 @@ const result = await acp
           process.stderr.write(`acp relay: session lost: ${message}\n`)
           return process.exit(1)
         })
-      : await ctx.request(acp.methods.agent.session.new, { cwd, mcpServers: [] })
+      : await ctx.request(acp.methods.agent.session.new, { cwd, mcpServers: [], ...roots })
     const sessionId = resume ?? (opened as acp.NewSessionResponse).sessionId
     // cwd: so a title's paths can be shown relative to it.
     out({ relay: 'session', sessionId, cwd })

@@ -4,7 +4,9 @@
 // hands them to an agent, and the prompt's block types. With FAKE_HANG set to a file path, its prompt
 // starts a long-lived child of its own (with FAKE_DETACHED=1, a detached one), writes "<agent pid>
 // <child pid>" to that file, and never ends, or with FAKE_EXIT=1 exits at once, leaving the child. With
-// FAKE_ASK=1 its prompt asks the client's permission to run a command and answers with the outcome.
+// FAKE_ASK=1 its prompt asks the client's permission to run a command and answers with the outcome. With
+// FAKE_ROOTS=1 it offers additional folders (ACP additionalDirectories); the echo includes the session's
+// cwd and additional folders as session/new gave them.
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
@@ -13,13 +15,18 @@ import * as acp from '@agentclientprotocol/sdk/unstable'
 
 const echo = process.env.FAKE_ECHO === '1'
 let offered
+let opened
 await acp
   .agent()
   .onRequest(acp.methods.agent.initialize, (ctx) => {
     offered = ctx.params.clientCapabilities
-    return { protocolVersion: ctx.params.protocolVersion, agentCapabilities: { promptCapabilities: { image: echo } } }
+    const roots = process.env.FAKE_ROOTS === '1' ? { sessionCapabilities: { additionalDirectories: {} } } : {}
+    return { protocolVersion: ctx.params.protocolVersion, agentCapabilities: { promptCapabilities: { image: echo }, ...roots } }
   })
-  .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 's1' }))
+  .onRequest(acp.methods.agent.session.new, (ctx) => {
+    opened = { cwd: ctx.params.cwd, additionalDirectories: ctx.params.additionalDirectories }
+    return { sessionId: 's1' }
+  })
   .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     if (process.env.FAKE_HANG) {
       const detached = process.env.FAKE_DETACHED === '1'
@@ -47,7 +54,7 @@ await acp
     }
     if (!echo) throw acp.RequestError.internalError({ details: "You've hit your usage limit. Try again at 10:04 PM." })
     const blocks = ctx.params.prompt.map((b) => (b.type === 'image' ? `image:${b.mimeType}:${b.data.length}` : b.type))
-    const text = JSON.stringify({ offered, blocks })
+    const text = JSON.stringify({ offered, blocks, opened })
     await ctx.client.notify(acp.methods.client.session.update, {
       sessionId: 's1',
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
