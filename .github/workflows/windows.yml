@@ -1,0 +1,36 @@
+# The relay, the step server and the model file check on Windows, where the relay holds each Codex run
+# in a job object and the check finds CLIs through PATHEXT. No secrets, no login and no model call.
+#
+# Not run here: `pnpm test` (claude plugin test). On Windows the test host resolves a path such as
+# /home/u to the drive (D:\home\u), so the many tests that answer fs and process hooks by POSIX path do
+# not match; the contacts workflow runs the suite on Linux. `pnpm typecheck` needs the typings only an
+# interactive session writes, as in the contacts workflow.
+name: windows
+
+on:
+  push:
+    branches: [main, windows-safety]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      # The files as committed, with LF: Biome checks line endings, and the fixtures are LF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npx --yes pnpm@12.15.0 install --frozen-lockfile
+      # Includes the Windows-only tests: a relay killed outright, an agent that exits leaving a detached
+      # child, a starter that dies, and a relay that cannot make its job.
+      - run: npx --yes pnpm@12.15.0 run test:relay
+      - run: npx --yes pnpm@12.15.0 run test:mcp
+      - run: npx --yes pnpm@12.15.0 run test:scripts
+      - run: npx --yes pnpm@12.15.0 run lint
