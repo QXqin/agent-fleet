@@ -229,6 +229,10 @@ test('a codex default naming a literal model id runs that model, not the newest 
   expect(spawns[0]?.env?.RELAY_MODEL).toBe('gpt-6.3-astra')
   expect(JSON.parse(spawns[0]?.env?.RELAY_CONFIG ?? '{}')).toEqual({ reasoning_effort: 'high' })
   expect(store.record('a1')?.choice).toEqual({ model: 'gpt-6.3-astra', thinking: 'high' })
+  // The follow-up resumes the session the first run issued, on the same model, with no model line.
+  await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'and the tests' })
+  await run($, { ...STEP, turnId: 't2', messageCount: 2 })
+  expect(spawns[1]?.env).toMatchObject({ RELAY_MODEL: 'gpt-6.3-astra', RELAY_SESSION: 'codex-s1' })
   expect(descriptionOf(codex, ['gpt-6.3-astra'], { default: 'main', models: { main: { model: 'gpt-6.3-astra' } } })).toContain(
     'No model line: main.',
   )

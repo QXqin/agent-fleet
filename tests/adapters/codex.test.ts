@@ -377,7 +377,8 @@ test('a bypass-mode run lists no MCP servers, sets no CODEX_CONFIG, and has the 
   expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'deny' })
 })
 
-test('in bypass mode a request past the sandbox, a git commit included, is denied with no dialog and named', async ($, on) => {
+// The relay's own denial of a real ACP request under the deny policy is proven in relay/test/relay.test.mjs.
+test('in bypass mode, the requests the relay reports denied open no dialog, write no answer, and are named in the answer', async ($, on) => {
   const asked: string[] = []
   const writes: Write[] = []
   const events = [
