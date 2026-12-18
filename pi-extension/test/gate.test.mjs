@@ -5,16 +5,25 @@
 // run, with a real model loop, is in gate-pi.test.mjs.
 import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { register } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { goProof, randomHex, readyProof, writeMarker } from '../../hooks/gate.ts'
-import gate from '../gate.ts'
+
+// pi's package is a stub here: the gate builds its bash, edit and write with pi's factories.
+register('./fixtures/pi-stub-hooks.mjs', import.meta.url)
+const { default: gate } = await import('../gate.ts')
+const stub = await import('./fixtures/pi-stub.mjs')
+
+// The gate's own file, as pi names an -e extension's tools' source.
+const GATE_PATH = fileURLToPath(new URL('../gate.ts', import.meta.url))
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Loads the gate as pi does, with a fresh key and inbox; returns what pi would see and do.
-function load({ key = randomHex(32), on } = {}) {
+function load({ key = randomHex(32), on, settings = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fleet-gate-'))
   const file = join(dir, 'pi-a1.key')
   const inbox = join(dir, 'inbox.jsonl')
@@ -25,12 +34,26 @@ function load({ key = randomHex(32), on } = {}) {
   let aborted = 0
   // pi's tools as 1.x starts them: grep, find and ls registered, not active.
   let active = ['read', 'bash', 'edit', 'write', 'codemode']
+  // Where each tool comes from, as pi's getAllTools says: pi's own, the gate's, or another extension's.
+  const registered = new Map()
+  const sourceOf = (name) =>
+    registered.has(name)
+      ? GATE_PATH
+      : ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls', 'powershell'].includes(name)
+        ? `builtin:${name}`
+        : '/home/u/.pi/agent/extensions/other.ts'
   const pi = {
     on: (event, handler) => {
       on?.(event, file)
       handlers.set(event, [...(handlers.get(event) ?? []), handler])
     },
-    getAllTools: () => [...active, 'grep', 'find', 'ls', 'powershell'].map((name) => ({ name })),
+    registerTool: (tool) => registered.set(tool.name, tool),
+    getSettings: () => settings,
+    getAllTools: () =>
+      [...new Set([...active, 'grep', 'find', 'ls', 'powershell', 'Write', 'READ', 'web_fetch', 'todo', 'mcp__x__y'])].map((name) => ({
+        name,
+        sourceInfo: { path: sourceOf(name) },
+      })),
     getActiveTools: () => active,
     setActiveTools: (names) => {
       active = names
@@ -77,10 +100,14 @@ function load({ key = randomHex(32), on } = {}) {
     steer,
     sent,
     aborted: () => aborted,
+    registered,
     active: () => active,
   }
 }
-const WRITERS = ['bash', 'edit', 'write', 'powershell', 'codemode', 'web_fetch', 'todo', 'mcp__x__y', 'Write', 'READ']
+// The writers fleet allows, as the gate wraps them, and every other tool, which no message opens.
+const OPENED = ['bash', 'edit', 'write']
+const NEVER = ['powershell', 'codemode', 'web_fetch', 'todo', 'mcp__x__y', 'Write', 'READ']
+const WRITERS = [...OPENED, ...NEVER]
 const READERS = ['read', 'grep', 'find', 'ls']
 
 test('the handshake: key file from fleet, ready proof once every handler is in place, go from fleet before the task', async () => {
@@ -164,7 +191,8 @@ test("a prompt with this run's marker may write; a marker is spent once, and ano
   const marker = await writeMarker(g)
   g.user(`${marker}\ncreate a.txt`)
   g.request()
-  for (const tool of [...READERS, ...WRITERS]) assert.ok(g.allowed(tool), tool)
+  for (const tool of [...READERS, ...OPENED]) assert.ok(g.allowed(tool), tool)
+  for (const tool of NEVER) assert.match(g.call(tool)?.reason ?? '', /only its built-in/, tool)
   const changed = (await writeMarker(g)).replace(/[0-9a-f]$/, (c) => (c === '0' ? '1' : '0'))
   for (const text of [
     `${marker}\nagain`,
@@ -305,4 +333,51 @@ test('a failure while the prompt waits for the go is no go: the prompt is droppe
   assert.deepEqual(result, { action: 'handled' })
   assert.match(said.join(''), /fleet gate: the task did not start/)
   for (const tool of [...READERS, ...WRITERS]) assert.match(g.call(tool)?.reason ?? '', /has not yet confirmed/)
+})
+
+test("the gate's bash, edit and write are pi's own, made with pi's settings, and check the permission again as they start", async () => {
+  const g = load({ settings: { shellPath: '/bin/zsh', shellCommandPrefix: 'set -e' } })
+  assert.deepEqual([...g.registered.keys()], ['bash', 'edit', 'write'])
+  assert.equal(g.registered.get('bash').description, "pi's bash")
+  await g.start()
+  g.user(`${await writeMarker(g)}\nwrite it`)
+  g.request()
+  stub.ran.length = 0
+  const ctx = { cwd: '/work/project' }
+  // Allowed as it starts: pi's own tool runs, for the run's folder, with pi's bash settings.
+  assert.ok(g.allowed('bash'))
+  await g.registered.get('bash').execute('c1', { command: 'ls' }, undefined, undefined, ctx)
+  assert.deepEqual(stub.ran.at(-1), {
+    name: 'bash',
+    cwd: '/work/project',
+    options: { commandPrefix: 'set -e', shellPath: '/bin/zsh' },
+    id: 'c1',
+    params: { command: 'ls' },
+  })
+  // Passed tool_call, then a read-only message arrived before it started: it does not run.
+  assert.ok(g.allowed('write'))
+  await g.steer('read only now')
+  await assert.rejects(
+    g.registered.get('write').execute('c2', { path: 'a.txt', content: 'x' }, undefined, undefined, ctx),
+    /allows only read/,
+  )
+  assert.ok(!stub.ran.some((call) => call.id === 'c2'), 'the write ran after the read-only message')
+})
+
+test('a tool fleet does not offer, or a built-in name another extension took, is refused whatever the message allows', async () => {
+  const g = load()
+  await g.start()
+  g.user(`${await writeMarker(g)}\nwrite it`)
+  g.request()
+  // Another extension registered after the gate and took write's name: pi would run its tool, not the gate's.
+  g.registered.delete('write')
+  assert.match(g.call('write')?.reason ?? '', /only its built-in/)
+  assert.ok(g.allowed('edit'))
+  for (const tool of NEVER) assert.match(g.call(tool)?.reason ?? '', /only its built-in/, tool)
+})
+
+test('the gate allows the tools fleet asks pi for, no more', async () => {
+  const { TOOLS } = await import('../gate.ts')
+  const { BUILT_IN_TOOLS } = await import('../../hooks/gate.ts')
+  assert.deepEqual(TOOLS, BUILT_IN_TOOLS)
 })

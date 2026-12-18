@@ -56,8 +56,10 @@ const CAPTURED = [
 const INBOX = inboxOf('pi')
 const EXTENSION = ['-e', `${ROOT}/pi-extension/gate.ts`]
 const SESSION = ['--session-id', 'pi-a1']
-// A run that starts read-only loads no project .pi resources and no MCP servers; the gate holds its tools.
-const READ_ONLY = ['-na', '--no-mcp']
+// Every run has pi's built-in tools alone, and no MCP servers.
+const TOOLS = ['--tools', 'read,bash,edit,write,grep,find,ls', '--no-mcp']
+// A run that starts read-only also loads no project .pi resources; the gate holds its tools.
+const READ_ONLY = ['-na']
 const GATE_FILE = expect.stringMatching(/[\\/]\.claude[\\/]agent-fleet[\\/]gate[\\/]pi-a1-[0-9a-f]{12}\.key$/)
 const ANSWER = [
   { type: 'session', version: 3, id: 'pi-a1', cwd: CWD },
@@ -80,7 +82,7 @@ test('a prompt starting with @ reaches pi as the message, not as a file argument
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: '@README.md summarise this' })
   await run($)
   // No tools line: pi's reading tools only.
-  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION, ...READ_ONLY])
+  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION, ...TOOLS, ...READ_ONLY])
   expect(spawns[0]?.env).toEqual({ PI_INBOX: INBOX, FLEET_PI_GATE: GATE_FILE })
   expect(spawns[0]?.input).toBe('@README.md summarise this')
 })
@@ -92,7 +94,7 @@ test('a tools: write message reaches pi under its gate with a write marker, and 
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })
   await run($)
-  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION])
+  expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...SESSION, ...TOOLS])
   expect(isMarked(spawns[0]?.input)).toBe(true)
   expect(spawns[0]?.input?.split('\n').slice(1).join('\n')).toBe('go')
 })
@@ -129,7 +131,7 @@ test("a read-only message reaches pi with no write marker, and without the proje
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: read\nmodel: google/gemini-2.5-flash\nthinking: high\ngo' })
   await run($)
-  const flags = [...SESSION, '--model', 'google/gemini-2.5-flash', ...READ_ONLY]
+  const flags = [...SESSION, '--model', 'google/gemini-2.5-flash', ...TOOLS, ...READ_ONLY]
   expect(spawns[0]?.argv).toEqual(['pi', '-p', '--mode', 'json', ...EXTENSION, ...flags, '--thinking', 'high'])
   expect(isMarked(spawns[0]?.input)).toBe(false)
 })

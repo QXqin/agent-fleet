@@ -1,10 +1,28 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createWriteToolDefinition,
+  type ExtensionAPI,
+  type ExtensionContext,
+  SettingsManager,
+  type ToolDefinition,
+} from '@earendil-works/pi-coding-agent'
 
-// fleet's gate on pi's tools, loaded into every pi run fleet starts (hooks/gate.ts has fleet's side). pi
-// starts with all its tools; this lets a tool other than read, grep, find and ls run only while the newest
-// message to the worker opened with a write marker that fleet made under this run's key.
+// fleet's gate on pi's tools, loaded into every pi run fleet starts (hooks/gate.ts has fleet's side). fleet
+// runs pi with its built-in tools alone (--tools, --no-mcp: hooks/adapters/pi.ts); this lets one other than
+// read, grep, find and ls run only while the newest message to the worker opened with a write marker that
+// fleet made under this run's key.
+//
+// Built-in tools alone, because a check before a call is not enough: pi checks a model answer's calls one
+// by one (tool_call), then runs them together, so a call can pass and wait for its siblings while a
+// read-only message arrives. The gate registers its own bash, edit and write, built by pi's own exported
+// factories with pi's own settings, and each checks the permission again as it starts, the moment it would
+// act. No other tool may run: a tool the gate did not make (an extension's, MCP's, codemode) cannot be
+// checked as it starts. A read, grep, find or ls must be pi's own, and a bash, edit or write the gate's.
 //
 // The run's start is a handshake, so no task runs before fleet knows the gate is in place:
 //   1. fleet writes the run's key to a file only it and the gate know;
@@ -22,10 +40,17 @@ import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-a
 // effect the moment it is read here, before pi queues it. A message without a valid marker turns writing
 // off at once, for every tool call that has not passed this gate yet, including ones the model planned
 // before it could see the message; a call that already passed (it runs, or runs beside its siblings from
-// the same answer) is not stopped. Messages that arrive between two model requests share the strictest of
+// the same answer) is checked again as it starts; one already running is not stopped. Messages that arrive between two model requests share the strictest of
 // their permissions. A handler that throws blocks the call (pi's own rule); a gate that cannot load stops pi.
 
 const READ_ONLY = new Set(['read', 'grep', 'find', 'ls'])
+// The tools that change files or run commands, as pi builds them, wrapped by the gate.
+const WRITERS = new Set(['bash', 'edit', 'write'])
+// Every tool a fleet run may use, as fleet asks pi for them (hooks/gate.ts BUILT_IN_TOOLS).
+export const TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
+const SELF = resolve(fileURLToPath(import.meta.url))
+const samePath = (a: string, b: string) =>
+  process.platform === 'win32' ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b)
 const MARKER = /^fleet-gate: write ([0-9a-f]{32}) ([0-9a-f]{64})$/
 // A marker line at the head of a message, as fleet writes it, for taking off.
 const MARKER_LINE = /^fleet-gate: write [0-9a-f]{32} [0-9a-f]{64}(?:\r?\n|$)/
@@ -33,6 +58,9 @@ const BLOCKED =
   'fleet blocked this tool: the message you are working on allows only read, grep, find and ls. ' +
   'Do not retry it or work around it. Say in your answer what you would have changed or run, so the person can send it again with tools: write.'
 const WAITING = 'fleet blocked this tool: fleet has not yet confirmed that its gate is in place for this run.'
+const NOT_BUILT_IN =
+  'fleet blocked this tool: under fleet pi has only its built-in read, bash, edit, write, grep, find and ls. ' +
+  'Do the work with those, or say in your answer what this tool would have done.'
 // How often the gate looks for fleet's go and the inbox.
 const POLL_MS = 50
 
@@ -114,8 +142,47 @@ export default function gate(pi: ExtensionAPI) {
   // Prompts whose marker the input handler checked and took off, with what it found: judged when they start.
   const unmarkedPrompts: { text: string; allows: boolean }[] = []
 
+  // The writers, as pi would build them for this folder with its settings (its shell and command prefix),
+  // made at the first call, when pi's settings can be read.
+  // pi's own options for them: the bash settings it passes its built-in bash (agent-session's runtime).
+  const make = (name: string, cwd: string, settings?: SettingsManager): ToolDefinition =>
+    (name === 'bash'
+      ? createBashToolDefinition(cwd, settings && { commandPrefix: settings.getShellCommandPrefix(), shellPath: settings.getShellPath() })
+      : name === 'edit'
+        ? createEditToolDefinition(cwd)
+        : createWriteToolDefinition(cwd)) as ToolDefinition
+  const built = new Map<string, ToolDefinition>()
+  const real = (name: string, cwd: string): ToolDefinition => {
+    const key = `${name}\0${cwd}`
+    const made = built.get(key) ?? make(name, cwd, SettingsManager.inMemory(pi.getSettings()))
+    built.set(key, made)
+    return made
+  }
+  // Registered in place of pi's own: the same name, schema and text, and a check as the call starts. A
+  // template for the folder pi started in gives the model what pi's own would; pi's settings cannot be read
+  // while extensions load, and the text does not depend on them.
+  for (const name of WRITERS) {
+    const template = make(name, process.cwd())
+    pi.registerTool({
+      ...template,
+      async execute(id, params, signal, update, ctx) {
+        // Checked again here, as the call starts: a read-only message may have come since it passed tool_call.
+        if (!go || !write) throw new Error(go ? BLOCKED : WAITING)
+        return real(name, ctx.cwd).execute(id, params, signal, update, ctx)
+      },
+    } as ToolDefinition)
+  }
+  // Whether the tool a call names is one the gate allows at all: pi's own reader, or the gate's writer.
+  const trusted = (name: string): boolean => {
+    if (!READ_ONLY.has(name) && !WRITERS.has(name)) return false
+    const tool = pi.getAllTools().find((info) => info.name === name)
+    const path = tool?.sourceInfo?.path ?? ''
+    return READ_ONLY.has(name) ? path === `builtin:${name}` : samePath(path, SELF)
+  }
+
   pi.on('tool_call', (event) => {
     if (!go) return { block: true, reason: WAITING }
+    if (!trusted(event.toolName)) return { block: true, reason: NOT_BUILT_IN }
     if (READ_ONLY.has(event.toolName) || write) return
     return { block: true, reason: BLOCKED }
   })

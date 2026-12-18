@@ -33,6 +33,8 @@ export async function hmacHex(keyHex: string, text: string): Promise<string> {
 }
 
 export const MARKER_PREFIX = 'fleet-gate: write'
+// The tools fleet asks pi for (--tools): its built-in ones alone, as the gate allows (pi-extension/gate.ts TOOLS).
+export const BUILT_IN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls']
 // What the gate writes over the key file once it is loaded: proof that this run's gate, holding this
 // run's key, is in place.
 export const readyProof = (key: string) => hmacHex(key, 'ready')

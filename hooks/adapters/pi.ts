@@ -3,6 +3,7 @@ import type { Choice } from '../../types'
 import { cap, clip, compactionOutput, diffOf, diffRows, relative, tail } from '../acp/events'
 import { isRecord } from '../acp/json'
 import { type Adapter, isSize, type Norm } from '../adapter'
+import { BUILT_IN_TOOLS } from '../gate'
 
 // Each line must fail to compile. If pnpm-workspace.yaml drops the package a type lives
 // in, the type silently stops checking anything and the line compiles: tsc then reports
@@ -32,18 +33,21 @@ export const typed = (e: {
 
 const THINKING = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
-// pi starts with all its tools: fleet's gate (pi-extension/gate.ts) decides, per message, which may run.
+// pi runs with its built-in tools alone, no extension's and no MCP server's: fleet's gate
+// (pi-extension/gate.ts) checks each bash, edit and write again as it starts, which it can do only for
+// tools it builds itself, and decides per message which may run. The person's extensions still load (a
+// model provider may come from one); their tools are not offered. The list is the gate's (hooks/gate.ts).
+const TOOL_FLAGS = ['--tools', BUILT_IN_TOOLS.join(','), '--no-mcp']
 // A run that starts from a read-only message also leaves out the project's trust-gated .pi resources
-// (-na), whose extensions are code that runs at load, and MCP servers, which start at load: a later
-// message that may write then has pi's own tools and the person's own extensions. -e extensions, the
-// gate among them, always load.
-const READ_ONLY_START = ['-na', '--no-mcp']
+// (-na), whose extensions are code that runs at load. -e extensions, the gate among them, always load.
+const READ_ONLY_START = ['-na']
 
-// The flags that pick the run's session and model, and what loads at start.
+// The flags that pick the run's session and model, its tools, and what loads at start.
 const runFlags = (choice: Choice, agentId: string) => [
   '--session-id',
   `pi-${agentId}`,
   ...(choice.model ? ['--model', choice.model] : []),
+  ...TOOL_FLAGS,
   ...(choice.tools === 'write' ? [] : READ_ONLY_START),
 ]
 
@@ -152,7 +156,7 @@ export const pi = {
   tools: {
     read: "fleet's gate lets pi run only read, grep, find and ls: it cannot edit files or run commands.",
     write:
-      "fleet's gate lets pi run all its tools (read, bash, edit, write and your extensions' tools) as you, with no sandbox and no questions, until the next message.",
+      "fleet's gate lets pi run its built-in read, bash, edit, write, grep, find and ls as you, with no sandbox and no questions, until the next message; under fleet pi has no extension or MCP tools.",
   },
   // pi has no sandbox and never asks: nothing but its tool list keeps a run to the project, so a message
   // edits or runs commands only when it says `tools: write` itself; the next one is read-only again.
