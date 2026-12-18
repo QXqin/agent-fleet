@@ -266,6 +266,15 @@ export const register: Register = (on, options) => {
       written = resolve
     })
     if (adapter) world.starting.add(writing)
+    // A resume names its agent before it starts: the agent's first step can run before next returns, and
+    // its record must already carry this spawn's mode, not the one the agent last ran with. Written in
+    // memory before next, so no step of the resumed run can read the old mode.
+    const resumed = adapter && e.resume ? e.resume.agentId : undefined
+    if (adapter && resumed !== undefined) {
+      const kept = await recordOf(world, $, resumed)
+      if (kept !== undefined && !kept.rebuilt)
+        await updateRecord(world, $, resumed, { harness: adapter.name, handback: handsBack(e), mode: e.permissionMode ?? 'default' })
+    }
     try {
       const started = await next(
         adapter && choice
