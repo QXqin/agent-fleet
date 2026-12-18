@@ -14,51 +14,52 @@
 //   RELAY_CONFIG      a JSON object of other config options to set, such as {"reasoning_effort": "high"}
 //   RELAY_POLICY      how permission requests are answered: allow, deny (the default; each denial is printed
 //                     as a denied line) or ask (every request goes to the plugin)
-// Prints each ACP session update as received, and {"relay": ...} lines for its own events.
+//   RELAY_POWERSHELL  Windows only: the Windows PowerShell that holds the run's job object (default: the
+//                     system's own)
+// Prints each ACP session update as received, and {"relay": ...} lines for its own events; on Windows, a
+// blank line every few seconds.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk/unstable'
+import { holdInJob } from './windows-job.mjs'
 
 type Policy = 'allow' | 'deny' | 'ask'
 type Answer = (optionId: string | null) => void
 
 const out = (event: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(event)}\n`)
 let agentPid: number | undefined
-// The agent and everything it started. Elsewhere the agent leads a process group of its own (it is
-// spawned detached), and the group gets SIGTERM. Windows has no process groups and a kill there runs no
-// handler: taskkill /T ends the tree, which it finds by parent ids, so it runs while the agent still
-// anchors it.
 const WINDOWS = process.platform === 'win32'
+// Said to the person after the answer: what fleet could not guarantee about this run.
+const notice = (message: string) => {
+  out({ relay: 'notice', message })
+  process.stderr.write(`acp relay: ${message}\n`)
+}
+// Set on Windows once this process is in its job: then every process the agent starts ends when this
+// one does, however it ends, and nothing is left to do here.
+let jobHeld = false
+// The agent and everything it started. Elsewhere the agent leads a process group of its own (it is
+// spawned detached), and the group gets SIGTERM. On Windows without a job, taskkill /T ends the tree it
+// can still find by parent ids, and says so when it cannot.
 const endTree = (pid: number | undefined) => {
-  if (pid === undefined) return
-  try {
-    if (WINDOWS) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    else process.kill(-pid, 'SIGTERM')
-  } catch {
-    // Already gone.
+  if (pid === undefined || jobHeld) return
+  if (!WINDOWS) {
+    try {
+      process.kill(-pid, 'SIGTERM')
+    } catch {
+      // Already gone.
+    }
+    return
+  }
+  const r = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { encoding: 'utf8', windowsHide: true, timeout: 15_000 })
+  // 128: no such process, which an agent that already exited is.
+  if (r.error || (r.status !== 0 && r.status !== 128)) {
+    const said = `${r.stdout ?? ''} ${r.stderr ?? ''}`.replace(/\s+/g, ' ').trim()
+    process.stderr.write(
+      `acp relay: could not end the agent's process tree (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ''})\n`,
+    )
   }
 }
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as { code?: unknown }).code === 'EPERM'
-  }
-}
-// Run by its own node: polls the relay (argv[1]), and once it is gone ends the agent's tree (argv[2]); it
-// leaves with the agent. Plain JavaScript, as `node -e` runs it.
-const WATCHER = `
-const [relay, agent] = process.argv.slice(1).map(Number)
-const alive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
-setInterval(() => {
-  if (!alive(agent)) process.exit(0)
-  if (alive(relay)) return
-  require('node:child_process').spawnSync('taskkill', ['/PID', String(agent), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-  process.exit(0)
-}, 500)
-`
 // busy: a prompt of the main loop is running. spokeIdle: the agent wrote an answer while none was.
 let busy = false
 let spokeIdle = false
@@ -162,35 +163,44 @@ const prompt = await new Promise<string>((resolve) => {
   process.stdin.on('end', () => resolve(text))
 })
 
-// Its own process group, so a stop also reaches what it started; on Windows, a plain child whose tree
-// endTree ends.
+// On Windows the engine stops a run by killing the relay outright, which runs no handler here: the job,
+// joined before the agent starts so that the agent and all it starts are in it, ends them with the relay.
+if (WINDOWS) {
+  const held = await holdInJob()
+  if (held.held) jobHeld = true
+  else
+    notice(
+      `fleet could not hold this run in a Windows job object (${held.why}), so a process the harness starts and leaves running may outlive the run.`,
+    )
+}
+
+// Its own process group, so a stop also reaches what it started; on Windows, a plain child in the job.
 const agent = spawn(bin as string, args, { stdio: ['pipe', 'pipe', 'inherit'], detached: !WINDOWS, windowsHide: true })
 agentPid = agent.pid
 agent.on('error', (error) => fail(`could not start ${bin}: ${error.message}`))
-// On Windows the engine stops a run by killing the relay outright, and a Claude Code that is itself
-// killed leaves it behind: no handler runs either way. So a watcher outside the relay ends the agent's
-// tree once the relay is gone, and the relay ends it once the process that started it is gone.
-if (WINDOWS && agent.pid !== undefined) {
-  const watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), String(agent.pid)], {
-    stdio: 'ignore',
-    detached: true,
-    windowsHide: true,
-  })
-  watcher.on('error', () => {})
-  watcher.unref()
-  const parent = process.ppid
-  setInterval(() => {
-    if (!alive(parent)) void stop(1)
-  }, 1000).unref()
-}
 // Set once a session exists. Cancelling ends the agent's running tool, which a kill does not: opencode
-// runs commands in their own process group, so a group kill left a `sleep` running.
+// runs commands in their own process group, so a group kill left a `sleep` running. One stop at a time:
+// a second call while the first runs waits for it.
 let cancel = async () => {}
-const stop = async (code: number) => {
-  await Promise.race([cancel(), new Promise((resolve) => setTimeout(resolve, 2000))])
-  endTree(agent.pid)
-  process.exit(code)
-}
+let stopping: Promise<never> | undefined
+const stop = (code: number): Promise<never> =>
+  (stopping ??= (async () => {
+    await Promise.race([cancel(), new Promise((resolve) => setTimeout(resolve, 2000))])
+    endTree(agent.pid)
+    process.exit(code)
+  })())
+// The process that started the relay is gone once its end of stdout is: on Windows, where no signal
+// says so, a blank line every few seconds finds out (the plugin skips blank lines). Elsewhere the
+// engine's SIGTERM does.
+process.stdout.on('error', () => void stop(1))
+if (WINDOWS)
+  setInterval(() => {
+    try {
+      process.stdout.write('\n')
+    } catch {
+      void stop(1)
+    }
+  }, 2000).unref()
 // The engine stops a run with SIGTERM: the agent must not outlive the relay.
 process.on('SIGTERM', () => void stop(0))
 process.on('SIGINT', () => void stop(0))

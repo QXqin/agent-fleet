@@ -278,6 +278,9 @@ export function relayEvents(): (line: string) => Norm[] {
       }
       case 'error':
         return [{ k: 'error', message: typeof e.message === 'string' ? e.message : 'the relay failed' }]
+      // What the relay could not guarantee about the run, said after the answer.
+      case 'notice':
+        return typeof e.message === 'string' && e.message ? [{ k: 'notice', t: e.message }] : []
       case 'prompt_done': {
         // The prompt's own count of what it wrote, beside the context the last usage_update reported.
         const usage = isRecord(e.usage) ? e.usage : {}

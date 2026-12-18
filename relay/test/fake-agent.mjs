@@ -2,7 +2,9 @@
 // codex-acp's does when Codex hits its usage limit, with the cause in the error's data. With FAKE_ECHO
 // set it takes images and answers with what it was offered: the client's capabilities, as the SDK
 // hands them to an agent, and the prompt's block types. With FAKE_HANG set to a file path, its prompt
-// starts a long-lived child of its own, writes "<agent pid> <child pid>" to that file, and never ends.
+// starts a long-lived child of its own (with FAKE_DETACHED=1, a detached one), writes "<agent pid>
+// <child pid>" to that file, and never ends, or with FAKE_EXIT=1 exits at once, leaving the child. With
+// FAKE_ASK=1 its prompt asks the client's permission to run a command and answers with the outcome.
 import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
@@ -20,9 +22,28 @@ await acp
   .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 's1' }))
   .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
     if (process.env.FAKE_HANG) {
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+      const detached = process.env.FAKE_DETACHED === '1'
+      // Bounded, so a test that fails leaves nothing running for long.
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore', windowsHide: true, detached })
+      if (detached) child.unref()
       writeFileSync(process.env.FAKE_HANG, `${process.pid} ${child.pid}`)
+      if (process.env.FAKE_EXIT === '1') setTimeout(() => process.exit(0), 300)
       return new Promise(() => {})
+    }
+    if (process.env.FAKE_ASK === '1') {
+      const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
+        sessionId: 's1',
+        toolCall: { toolCallId: 'c1', title: 'printf x > /outside/f', kind: 'execute', rawInput: { command: 'printf x > /outside/f' } },
+        options: [
+          { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
+          { optionId: 'no', name: 'No', kind: 'reject_once' },
+        ],
+      })
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId: 's1',
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(response.outcome) } },
+      })
+      return { stopReason: 'end_turn' }
     }
     if (!echo) throw acp.RequestError.internalError({ details: "You've hit your usage limit. Try again at 10:04 PM." })
     const blocks = ctx.params.prompt.map((b) => (b.type === 'image' ? `image:${b.mimeType}:${b.data.length}` : b.type))

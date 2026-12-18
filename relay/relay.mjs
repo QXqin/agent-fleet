@@ -6,7 +6,7 @@ var __export = (target, all) => {
 };
 
 // relay/src/relay.mts
-import { spawn, spawnSync } from "node:child_process";
+import { spawn as spawn2, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 
@@ -10253,37 +10253,129 @@ var TerminalHandle = class _TerminalHandle {
   }
 };
 
+// relay/src/windows-job.mts
+import { spawn } from "node:child_process";
+var SCRIPT = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$source = @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class FleetJob {
+  [StructLayout(LayoutKind.Sequential)] struct Basic { public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
+  [StructLayout(LayoutKind.Sequential)] struct Io { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
+  [StructLayout(LayoutKind.Sequential)] struct Extended { public Basic BasicLimitInformation; public Io IoInfo; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
+  [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref Extended info, uint length);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+  static void Check(bool ok, string call) { if (!ok) { int code = Marshal.GetLastWin32Error(); throw new Exception(call + " failed: " + new Win32Exception(code).Message + " (" + code + ")"); } }
+  public static void Hold(uint pid) {
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    Check(job != IntPtr.Zero, "CreateJobObject");
+    Extended info = new Extended();
+    info.BasicLimitInformation.LimitFlags = 0x2000;
+    Check(SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(Extended))), "SetInformationJobObject");
+    IntPtr process = OpenProcess(0x0101, false, pid);
+    Check(process != IntPtr.Zero, "OpenProcess");
+    Check(AssignProcessToJobObject(job, process), "AssignProcessToJobObject");
+    CloseHandle(process);
+  }
+}
+'@
+try {
+  Add-Type -TypeDefinition $source
+  [FleetJob]::Hold([uint32]$args[0])
+} catch {
+  [Console]::Out.WriteLine('error ' + ($_.Exception.Message -replace '\s+', ' '))
+  exit 2
+}
+[Console]::Out.WriteLine('ready')
+while ($null -ne [Console]::In.ReadLine()) {}
+`;
+function holdInJob(timeoutMs = 3e4) {
+  const root = process.env.SystemRoot;
+  const powershell = process.env.RELAY_POWERSHELL || (root ? `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` : "");
+  if (!powershell) return Promise.resolve({ held: false, why: "SystemRoot is not set, so Windows PowerShell could not be found" });
+  const command = `& { ${SCRIPT} } ${process.pid}`;
+  return new Promise((resolve) => {
+    let said = "";
+    let errors = "";
+    let settled = false;
+    const settle2 = (held) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(held);
+    };
+    const helper = spawn(
+      powershell,
+      [
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-EncodedCommand",
+        Buffer.from(command, "utf16le").toString("base64")
+      ],
+      { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
+    );
+    const timer = setTimeout(() => {
+      helper.kill();
+      settle2({ held: false, why: `the job helper did not answer within ${timeoutMs / 1e3} seconds` });
+    }, timeoutMs);
+    helper.on("error", (error2) => settle2({ held: false, why: `the job helper could not start: ${error2.message}` }));
+    helper.stderr.on("data", (chunk) => {
+      errors = `${errors}${chunk}`.slice(-2e3);
+    });
+    helper.stdout.on("data", (chunk) => {
+      said += chunk;
+      const line = said.split(/\r?\n/)[0] ?? "";
+      if (!said.includes("\n")) return;
+      if (line === "ready") settle2({ held: true });
+      else settle2({ held: false, why: line.startsWith("error ") ? line.slice(6) : `the job helper said ${JSON.stringify(line)}` });
+    });
+    helper.on("exit", (code) => {
+      const why = errors.replace(/#< CLIXML|<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      settle2({ held: false, why: `the job helper exited with ${code}${why ? `: ${why.slice(0, 300)}` : ""}` });
+    });
+    helper.unref();
+    for (const stream2 of [helper.stdin, helper.stdout, helper.stderr]) stream2.unref?.();
+  });
+}
+
 // relay/src/relay.mts
 var out = (event) => process.stdout.write(`${JSON.stringify(event)}
 `);
 var agentPid;
 var WINDOWS = process.platform === "win32";
+var notice = (message) => {
+  out({ relay: "notice", message });
+  process.stderr.write(`acp relay: ${message}
+`);
+};
+var jobHeld = false;
 var endTree = (pid) => {
-  if (pid === void 0) return;
-  try {
-    if (WINDOWS) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    else process.kill(-pid, "SIGTERM");
-  } catch {
+  if (pid === void 0 || jobHeld) return;
+  if (!WINDOWS) {
+    try {
+      process.kill(-pid, "SIGTERM");
+    } catch {
+    }
+    return;
+  }
+  const r = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { encoding: "utf8", windowsHide: true, timeout: 15e3 });
+  if (r.error || r.status !== 0 && r.status !== 128) {
+    const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`.replace(/\s+/g, " ").trim();
+    process.stderr.write(
+      `acp relay: could not end the agent's process tree (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ""})
+`
+    );
   }
 };
-var alive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error2) {
-    return error2.code === "EPERM";
-  }
-};
-var WATCHER = `
-const [relay, agent] = process.argv.slice(1).map(Number)
-const alive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
-setInterval(() => {
-  if (!alive(agent)) process.exit(0)
-  if (alive(relay)) return
-  require('node:child_process').spawnSync('taskkill', ['/PID', String(agent), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-  process.exit(0)
-}, 500)
-`;
 var busy = false;
 var spokeIdle = false;
 var fail = (message) => {
@@ -10358,30 +10450,34 @@ var prompt = await new Promise((resolve) => {
   process.stdin.on("data", (chunk) => text += chunk);
   process.stdin.on("end", () => resolve(text));
 });
-var agent = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"], detached: !WINDOWS, windowsHide: true });
+if (WINDOWS) {
+  const held = await holdInJob();
+  if (held.held) jobHeld = true;
+  else
+    notice(
+      `fleet could not hold this run in a Windows job object (${held.why}), so a process the harness starts and leaves running may outlive the run.`
+    );
+}
+var agent = spawn2(bin, args, { stdio: ["pipe", "pipe", "inherit"], detached: !WINDOWS, windowsHide: true });
 agentPid = agent.pid;
 agent.on("error", (error2) => fail(`could not start ${bin}: ${error2.message}`));
-if (WINDOWS && agent.pid !== void 0) {
-  const watcher = spawn(process.execPath, ["-e", WATCHER, String(process.pid), String(agent.pid)], {
-    stdio: "ignore",
-    detached: true,
-    windowsHide: true
-  });
-  watcher.on("error", () => {
-  });
-  watcher.unref();
-  const parent = process.ppid;
-  setInterval(() => {
-    if (!alive(parent)) void stop(1);
-  }, 1e3).unref();
-}
 var cancel = async () => {
 };
-var stop = async (code) => {
+var stopping;
+var stop = (code) => stopping ??= (async () => {
   await Promise.race([cancel(), new Promise((resolve) => setTimeout(resolve, 2e3))]);
   endTree(agent.pid);
   process.exit(code);
-};
+})();
+process.stdout.on("error", () => void stop(1));
+if (WINDOWS)
+  setInterval(() => {
+    try {
+      process.stdout.write("\n");
+    } catch {
+      void stop(1);
+    }
+  }, 2e3).unref();
 process.on("SIGTERM", () => void stop(0));
 process.on("SIGINT", () => void stop(0));
 agent.on("exit", (code) => {
