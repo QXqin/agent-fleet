@@ -37,5 +37,6 @@ jobs:
         run: npx --yes pnpm@12.15.0 run test
       - run: npx --yes pnpm@12.15.0 run test:relay
       - run: npx --yes pnpm@12.15.0 run test:mcp
+      - run: npx --yes pnpm@12.15.0 run test:pi
       - run: npx --yes pnpm@12.15.0 run test:scripts
       - run: npx --yes pnpm@12.15.0 run lint
