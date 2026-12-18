@@ -5,10 +5,14 @@ Each release is a `chore: release <version>` commit; from 0.13.1 each also has a
 ## Unreleased
 
 - In Claude Code's bypass mode a Codex worker keeps to its sandbox: the relay denies every request past it, a commit included, where it approved them before. Bypass mode lets Claude's own tools run unasked; it no longer lets another model's harness out of its sandbox.
-- A pi worker with no tools line is read-only. It edits files and runs commands only with `tools: write`, which carries over to its follow-ups. The help, the agent description and the guide skill say so.
-- The plugin's skill is `fleet:guide`, not `fleet:delegate`, so a skill of the person's own named `delegate` keeps that name. It is meant only for runs that name fleet, `fleet:codex` or `fleet:pi`.
-- On Windows the relay starts codex-acp as a plain child and ends its whole process tree with `taskkill /T`. A watcher ends the tree when the relay is killed outright, and the relay ends it when the process that started it is gone.
-- A `brief:` line takes a Windows drive path, such as `C:/briefs/a.md`.
+- Each pi message is read-only unless it says `tools: write` itself: the line holds for that message only, is never stored, and is ignored in plan mode. A Codex tools line still carries over. The help, the agent descriptions and the guide skill say so.
+- The plugin's skill is `fleet:guide`, not `fleet:delegate`, so a skill of the person's own named `delegate` keeps that name. The skill and the agent descriptions ask for a fleet agent only when the person names fleet, and no longer suggest one for a second opinion or parallel work.
+- A resumed agent's first step takes the resume's permission mode, even when it starts before the spawn hook returns.
+- Option lines are read when the prompt ends its lines with CRLF.
+- A `brief:` drive path, such as `C:/briefs/a.md`, is taken on Windows only.
+- `/fleet:models` takes a quoted PATH entry on Windows, and checks that a CLI is executable by this user elsewhere.
+- A Windows CI job runs the relay, step server and script tests, the Windows process tests among them.
+- On Windows each Codex run is held in a job object: codex-acp and every process under it, a detached one included, end when the relay does, however it ends. A Windows PowerShell helper makes the job; when it cannot, the answer says so and the relay falls back to `taskkill /T`.
 - `/fleet:models` finds each CLI on PATH without `/bin/sh`, and runs a Windows `.cmd` such as `pi.cmd`.
 - The model file page shows how to make a literal model id, such as `gpt-6.3-astra`, the Codex default.
 
