@@ -8,18 +8,33 @@ import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { goProof, randomHex, readyProof, writeMarker } from '../../hooks/gate.ts'
 
 const WINDOWS = process.platform === 'win32'
-const found = spawnSync(WINDOWS ? 'where' : 'sh', WINDOWS ? ['pi'] : ['-c', 'command -v pi'], { encoding: 'utf8' })
+// The pi a person installs, not the one package.json pins for its types, which pnpm run puts first on PATH
+// and which is no working CLI.
+const PATH_KEY = Object.keys(process.env).find((name) => name.toUpperCase() === 'PATH') ?? 'PATH'
+const SEARCH = {
+  ...process.env,
+  [PATH_KEY]: (process.env[PATH_KEY] ?? '')
+    .split(delimiter)
+    .filter((dir) => !/node_modules[\\/]\.bin/.test(dir))
+    .join(delimiter),
+}
+const found = spawnSync(WINDOWS ? 'where' : 'sh', WINDOWS ? ['pi'] : ['-c', 'command -v pi'], { encoding: 'utf8', env: SEARCH })
 const hasPi = found.status === 0
 const piOnly = { skip: hasPi ? false : 'pi is not on PATH' }
 const GATE = fileURLToPath(new URL('../gate.ts', import.meta.url))
 const PROBE = fileURLToPath(new URL('./fixtures/probe.ts', import.meta.url))
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+// Waits for what a test expects pi to have done, and fails, rather than hangs, when pi exits or never does it.
+async function until(done, what, ended, ms = 30_000) {
+  for (const end = Date.now() + ms; !done(); await sleep(20))
+    if (ended() || Date.now() > end) throw new Error(`pi never ${what}${ended() ? ' (it exited)' : ''}`)
+}
 
 // One OpenAI chat-completions stream: text, then tool calls, or text alone.
 function streamOf(res, { text = '', tools = [] }) {
@@ -61,7 +76,7 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
   writeFileSync(inbox, '')
   writeFileSync(log, '')
   const env = {
-    ...process.env,
+    ...SEARCH,
     FLEET_PI_GATE: file,
     PI_INBOX: inbox,
     PROBE_LOG: log,
@@ -87,7 +102,11 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
   pi.stderr.on('data', (chunk) => {
     stderr += chunk
   })
-  const exited = new Promise((resolve) => pi.on('exit', resolve))
+  let over = false
+  const exited = new Promise((resolve) => pi.on('exit', resolve)).then((code) => {
+    over = true
+    return code
+  })
   const handshake = (async () => {
     await Promise.race([first, exited])
     proofAtFirstLine = readFileSync(file, 'utf8').trim()
@@ -99,8 +118,11 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
   }
   const nestGo = () => writeFileSync(env.PROBE_NEST_GO, '')
   const logged = () => readFileSync(log, 'utf8')
-  const duringDone = during({ steer, nestGo, logged })
-  const code = await Promise.race([exited, sleep(90_000).then(() => 'timeout')])
+  const ended = () => over
+  const duringDone = during({ steer, nestGo, logged, ended })
+  let timer
+  const code = await Promise.race([exited, new Promise((resolve) => (timer = setTimeout(resolve, 90_000, 'timeout')))])
+  clearTimeout(timer)
   if (code === 'timeout') pi.kill()
   await handshake
   await duringDone
@@ -127,9 +149,9 @@ test('a read-only steer read from the inbox blocks the write the model planned b
     write: true,
     prompt: 'write two files',
     answers: [heldUntil(signal, ['probe_write', 'probe_write'])],
-    during: async ({ steer, logged }) => {
+    during: async ({ steer, logged, ended }) => {
       // While the model is still answering the first request: the prompt has started.
-      while (!logged().includes('"user"')) await sleep(20)
+      await until(() => logged().includes('"user"'), 'started the prompt', ended)
       await sleep(300)
       await steer('only look, do not write')
       await sleep(400)
@@ -157,9 +179,9 @@ test(
       write: true,
       prompt: 'write, then nest',
       answers: [async (res) => streamOf(res, { tools: ['probe_write'] }), async (res) => streamOf(res, { tools: ['probe_outer'] })],
-      during: async ({ steer, nestGo, logged }) => {
+      during: async ({ steer, nestGo, logged, ended }) => {
         // probe_outer runs, and waits: the steer comes in meanwhile, then it calls probe_write.
-        while (!logged().includes('"ran":"probe_outer"')) await sleep(20)
+        await until(() => logged().includes('"ran":"probe_outer"'), 'ran probe_outer', ended)
         await steer('read only from here')
         await sleep(400)
         nestGo()

@@ -120,10 +120,12 @@ test('with no go in time the prompt is dropped and no tool runs', async () => {
   }
   // A go that is not this run's.
   writeFileSync(g.file, `${await goProof(randomHex(32))}\n`)
+  let timer
   const result = await Promise.race([
     g.emit('input', { type: 'input', text: 'go', source: 'interactive' }),
-    sleep(70_000).then(() => 'hung'),
+    new Promise((resolve) => (timer = setTimeout(resolve, 10_000, 'hung'))),
   ])
+  clearTimeout(timer)
   assert.deepEqual(result, { action: 'handled' })
   assert.match(g.call('read')?.reason ?? '', /has not yet confirmed/)
 })
