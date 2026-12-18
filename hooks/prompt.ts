@@ -21,9 +21,11 @@ const VALUE = {
 type PromptKey = keyof typeof VALUE
 const NEUTRAL_LINE = /^(model|tools|thinking|brief):[ \t]*(.*?)[ \t]*$/
 const ALIAS_LINE = /^([A-Za-z]+)-([A-Za-z]+):[ \t]*(.*?)[ \t]*$/
-// An absolute path: from the root, or from a Windows drive (C:/briefs/a.md, C:\briefs\a.md).
-const ABSOLUTE = /^(\/|[A-Za-z]:[\\/])/
-export const isAbsolutePath = (path: string) => ABSOLUTE.test(path)
+// An absolute path: from the root, or from a Windows drive (C:/briefs/a.md, C:\briefs\a.md). A drive
+// path is absolute only on Windows; briefOf in turn.ts, which knows the platform, refuses it elsewhere.
+const DRIVE = /^[A-Za-z]:[\\/]/
+export const isDrivePath = (path: string) => DRIVE.test(path)
+export const isAbsolutePath = (path: string) => path.startsWith('/') || isDrivePath(path)
 const HELP_LINE = /^([A-Za-z]+)-help[ \t]*$/i
 
 export type PromptSpec = {

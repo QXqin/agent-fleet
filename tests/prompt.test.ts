@@ -1,3 +1,4 @@
+import type { SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 
 import { codex } from '../hooks/adapters/codex'
@@ -559,6 +560,49 @@ function briefFiles(on: TestOn, files: Record<string, { text?: string; size?: nu
     return text === undefined ? undefined : { value: text }
   })
 }
+
+// A drive brief at C:/briefs/shared.md, matched by its end: off Windows the engine resolves the path
+// under the working folder.
+function driveBrief(on: TestOn, platform: 'windows' | 'linux' | 'macos' | 'wsl') {
+  // Only the platform is read.
+  on('session.info', () => ({ value: { platform } as unknown as SessionInfo }))
+  const ours = (path: string) => path.replace(/\\/g, '/').endsWith('briefs/shared.md')
+  onStat(on, (path) => (ours(path) ? { value: { kind: 'file', size: 9, mtimeMs: 0, isLink: false } } : undefined))
+  onRead(on, (path) => (ours(path) ? { value: 'From C:.\n' } : undefined))
+}
+
+test('on Windows a brief at a drive path is read', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns, split(lines))
+  driveBrief(on, 'windows')
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'brief: C:/briefs/shared.md\nreview a.ts' })
+  await run($)
+  expect(taskOf(spawns[0]?.input)).toBe('From C:.\n\nreview a.ts')
+})
+
+for (const platform of ['linux', 'macos', 'wsl'] as const)
+  test(`on ${platform} a brief at a drive path is refused as not absolute, and runs nothing`, async ($, on) => {
+    const spawns: Spawn[] = []
+    arrange(on, spawns, split(lines))
+    driveBrief(on, platform)
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'brief: C:/briefs/shared.md\nreview a.ts' })
+    const { result } = await run($)
+    expect(spawns).toEqual([])
+    expect(result.answer).toContain('a drive path such as C:/ is absolute only on Windows')
+  })
+
+test('a brief line is parsed as an absolute path, and refused when relative or holding a space', () => {
+  expect(promptOf('tools: read\nbrief: /briefs/shared.md\nreview a.ts', codex)).toEqual({
+    prompt: 'review a.ts',
+    tools: 'read',
+    brief: '/briefs/shared.md',
+  })
+  expect(promptOf('codex-brief: /b.md\ngo', codex).brief).toBe('/b.md')
+  expect(promptOf('brief: briefs/shared.md\ngo', codex).error).toBe(
+    'Invalid codex prompt line "brief: briefs/shared.md": brief must be an absolute path, starting with / or, on Windows, a drive such as C:/.',
+  )
+  expect(promptOf('brief: /my briefs/a.md\ngo', codex).error).toContain('expected one absolute path with no spaces.')
+})
 
 test('option lines ending in CRLF, or mixed with LF, are read for both harnesses, and the task keeps its text', () => {
   for (const adapter of [codex, pi]) {

@@ -6,7 +6,7 @@ import { childRun } from './children'
 import { deliver, HANDBACK_TOOL, handbackAsked, respond, textChunks } from './handback'
 import { relayReady } from './install'
 import { cachedModels } from './models'
-import { BRIEF_BYTES, defaultModel, helpOf, modelOf, promptOf } from './prompt'
+import { BRIEF_BYTES, defaultModel, helpOf, isDrivePath, modelOf, promptOf } from './prompt'
 import { type AgentRecord, recordOf, updateRecord } from './record'
 import { noActivity } from './report'
 import { cutOff, type RunResult, run } from './run'
@@ -244,6 +244,9 @@ function utf8Bytes(text: string): number {
 // A brief line's file as text, for this message only, or why it cannot be used.
 async function briefOf($: Engine, adapter: Adapter, path: string): Promise<{ text: string } | { error: string }> {
   const bad = (why: string) => ({ error: `Invalid ${adapter.name} prompt line ${JSON.stringify(`brief: ${path}`)}: ${why}` })
+  // Elsewhere C:/a.md names a file under the working folder, not the absolute path it reads as.
+  if (isDrivePath(path) && (await $.session.info().catch(() => undefined))?.platform !== 'windows')
+    return bad('a drive path such as C:/ is absolute only on Windows; give a path from /.')
   const found = await $.fs.stat(path).catch(() => undefined)
   if (found === undefined) return bad('no file is there.')
   if (found.kind !== 'file') return bad('it is not a file.')
