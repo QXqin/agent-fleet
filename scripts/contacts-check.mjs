@@ -3,7 +3,7 @@
 // Prints one line per failed contact point and exits 1; prints one summary line and exits 0 when all pass.
 // The argv and parsers come from hooks/adapters, which Node runs as TypeScript once their
 // extensionless imports resolve to .ts files.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { registerHooks } from 'node:module'
@@ -40,6 +40,37 @@ function run(argv, { env = {}, input } = {}) {
   const stderr = r.status === null && r.error ? String(r.error.message) : (r.stderr ?? '')
   return { code: r.status ?? -1, stdout: r.stdout ?? '', stderr }
 }
+// Runs a gated pi as fleet does (hooks/run.ts): at its first line, the gate's ready proof checked and fleet's
+// go written, so the prompt goes on. Says whether the proof was there, with what pi printed.
+function runGated(start, keyFile, key) {
+  return new Promise((resolve) => {
+    const child = spawn(start.argv[0], start.argv.slice(1), { cwd: home, env: { ...bare, ...start.env } })
+    // A CLI that exits before it reads its input breaks the pipe; its exit says why.
+    child.stdin.on('error', () => {})
+    child.on('error', (error) => resolve({ code: -1, stdout: '', stderr: String(error.message), ready: false }))
+    child.stdin.end(start.input)
+    let stdout = ''
+    let stderr = ''
+    let ready
+    const mac = (text) => createHmac('sha256', Buffer.from(key, 'hex')).update(text).digest('hex')
+    child.stdout.on('data', (chunk) => {
+      if (ready === undefined) {
+        ready = readFileSync(keyFile, 'utf8').trim() === `ready ${mac('ready')}`
+        if (ready) writeFileSync(keyFile, `go ${mac('go')}\n`)
+      }
+      stdout += chunk
+    })
+    child.stderr.on('data', (chunk) => {
+      stderr += chunk
+    })
+    const timer = setTimeout(() => child.kill(), 30_000)
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code: code ?? -1, stdout, stderr, ready: ready === true })
+    })
+  })
+}
+
 // Opens a thread as codex-acp does, with the folder trusted, in a project whose .codex config declares
 // an MCP server that leaves a file when it starts. Says whether that server started.
 function projectServerStarts(codexCommand) {
@@ -95,18 +126,17 @@ const probes = {
       return pi.catalogue.ids(r.stdout).length > 0 ? undefined : 'its table lists no model fleet can read'
     }],
     // With no key set pi stops at its credential check, so no model runs; an unknown flag fails before that.
-    // The argv is the adapter's own, gate and inbox included: the gate loads before the credential check,
-    // so its ready proof shows that pi loaded it.
-    ['`pi -p --mode json` with the flags fleet passes, and fleet\'s gate loaded', () => {
+    // The argv is the adapter's own, the gate included: the gate loads and proves itself before pi prints,
+    // then holds the prompt for fleet's go, after which pi stops at its credential check.
+    ['`pi -p --mode json` with the flags fleet passes, and fleet\'s gate loaded', async () => {
       const model = pi.catalogue.ids(run(pi.catalogue.argv, { env: PLACEHOLDER }).stdout)[0]
       if (!model) return 'pi listed no model to try the flags with'
       const key = randomBytes(32).toString('hex')
       const gateFile = join(home, 'gate.key')
       writeFileSync(gateFile, `${key}\n`)
       const start = pi.start({ choice: { model, thinking: 'low', tools: 'read' }, prompt: 'hi', agentId: 'probe', root, gate: gateFile, mode: 'default' })
-      const r = run(start.argv, { input: start.input, env: start.env })
-      const proof = createHmac('sha256', Buffer.from(key, 'hex')).update('ready').digest('hex')
-      if (readFileSync(gateFile, 'utf8').trim() !== `ready ${proof}`) return `the gate did not load (${exited(r)})`
+      const r = await runGated(start, gateFile, key)
+      if (!r.ready) return `the gate did not load (${exited(r)})`
       if (!NO_CREDENTIAL.test(r.stderr.trim())) return `it did not stop at the credential check (${exited(r)})`
       let type
       try {
@@ -128,7 +158,7 @@ try {
       continue
     }
     for (const [point, probe] of list) {
-      const why = probe(version)
+      const why = await probe(version)
       if (why === undefined) passed += 1
       else failed.push(`${bin} ${version}: ${point}: ${why}`)
     }

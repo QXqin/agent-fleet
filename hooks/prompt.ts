@@ -170,7 +170,7 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   const lines = [
     `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; brief holds for its own message only; ${
       readOnlyByDefault(adapter)
-        ? 'tools holds for its own message only, a running steer or interrupt included'
+        ? 'tools holds for its own message only, a running steer or interrupt included, from the moment the message reaches the worker: one without tools: write stops every tool call that has not started'
         : "tools holds for this agent's later messages too"
     }.`,
     `model: <pattern>    passed to ${adapter.bin} as its model.${offered}`,

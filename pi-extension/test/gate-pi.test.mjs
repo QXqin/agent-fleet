@@ -1,0 +1,208 @@
+// The gate in a real pi run: the installed pi CLI, its own agent loop and tool dispatch, fleet's gate, and a
+// local server in place of a model, answering each request from a script. A probe extension
+// (fixtures/probe.ts) adds tools that only record that they ran, and records the events the tests order.
+// pi runs with its own config folder and no extensions, skills or MCP of the person's. The test plays fleet:
+// the key, the handshake and the inbox, as hooks/run.ts and hooks/steer.ts do. Skipped where pi is not on PATH.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { goProof, randomHex, readyProof, writeMarker } from '../../hooks/gate.ts'
+
+const WINDOWS = process.platform === 'win32'
+const found = spawnSync(WINDOWS ? 'where' : 'sh', WINDOWS ? ['pi'] : ['-c', 'command -v pi'], { encoding: 'utf8' })
+const hasPi = found.status === 0
+const piOnly = { skip: hasPi ? false : 'pi is not on PATH' }
+const GATE = fileURLToPath(new URL('../gate.ts', import.meta.url))
+const PROBE = fileURLToPath(new URL('./fixtures/probe.ts', import.meta.url))
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// One OpenAI chat-completions stream: text, then tool calls, or text alone.
+function streamOf(res, { text = '', tools = [] }) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  const send = (choice) =>
+    res.write(
+      `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'probe', choices: [{ index: 0, ...choice }] })}\n\n`,
+    )
+  if (text) send({ delta: { role: 'assistant', content: text } })
+  for (const [i, name] of tools.entries())
+    send({ delta: { tool_calls: [{ index: i, id: `call_${name}_${i}`, type: 'function', function: { name, arguments: '{}' } }] } })
+
+  send({ delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' })
+  res.write(
+    `data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'probe', choices: [], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\n`,
+  )
+  res.end('data: [DONE]\n\n')
+}
+
+// Runs pi once under the gate. answers: one async function per model request, given the response, in order.
+// prompt: the task (marked when write). during(run): what the test does while pi runs.
+async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], during = async () => {}, go = true, waitMs = 20_000 }) {
+  let requests = 0
+  const server = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    void body
+    const answer = answers[requests] ?? (async (r) => streamOf(r, { text: 'done' }))
+    requests += 1
+    await answer(res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-gate-pi-'))
+  const key = randomHex(32)
+  const file = join(dir, 'pi-a1.key')
+  const inbox = join(dir, 'inbox.jsonl')
+  const log = join(dir, 'probe.jsonl')
+  writeFileSync(file, `${key}\n`)
+  writeFileSync(inbox, '')
+  writeFileSync(log, '')
+  const env = {
+    ...process.env,
+    FLEET_PI_GATE: file,
+    PI_INBOX: inbox,
+    PROBE_LOG: log,
+    PROBE_BASE_URL: `http://127.0.0.1:${server.address().port}/v1`,
+    PROBE_NEST_GO: join(dir, 'nest-go'),
+    FLEET_PI_GATE_WAIT_MS: String(waitMs),
+  }
+  const args = ['-p', '--mode', 'json', '--agent-dir', join(dir, 'agent'), '--no-session', '-ne', '-ns', '-np', '--no-mcp']
+  for (const path of order) args.push('-e', path)
+  args.push('--model', 'fleettest/probe')
+  const pi = spawn(WINDOWS ? 'pi.cmd' : 'pi', args, { cwd: dir, env, shell: WINDOWS, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  const marked = write ? `${await writeMarker({ key })}\n${prompt}` : prompt
+  pi.stdin.end(marked)
+  let stdout = ''
+  let stderr = ''
+  let proofAtFirstLine
+  const first = new Promise((resolve) => {
+    pi.stdout.on('data', (chunk) => {
+      if (!stdout) resolve()
+      stdout += chunk
+    })
+  })
+  pi.stderr.on('data', (chunk) => {
+    stderr += chunk
+  })
+  const exited = new Promise((resolve) => pi.on('exit', resolve))
+  const handshake = (async () => {
+    await Promise.race([first, exited])
+    proofAtFirstLine = readFileSync(file, 'utf8').trim()
+    if (go && proofAtFirstLine === `ready ${await readyProof(key)}`) writeFileSync(file, `${await goProof(key)}\n`)
+  })()
+  const steer = async (text) => {
+    const line = text.startsWith('write:') ? `${await writeMarker({ key })}\n${text.slice(6)}` : text
+    appendFileSync(inbox, `${JSON.stringify(line)}\n`)
+  }
+  const nestGo = () => writeFileSync(env.PROBE_NEST_GO, '')
+  const logged = () => readFileSync(log, 'utf8')
+  const duringDone = during({ steer, nestGo, logged })
+  const code = await Promise.race([exited, sleep(90_000).then(() => 'timeout')])
+  if (code === 'timeout') pi.kill()
+  await handshake
+  await duringDone
+  server.close()
+  const events = readFileSync(log, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+  return { code, stdout, stderr, events, proofAtFirstLine, key, requests }
+}
+
+// The model's answer to the first request, held until the test has steered: it then plans the given tools.
+const heldUntil = (signal, tools) => async (res) => {
+  await signal
+  streamOf(res, { text: 'Writing now.', tools })
+}
+
+test('a read-only steer read from the inbox blocks the write the model planned before it saw the steer', piOnly, async () => {
+  let steered
+  const signal = new Promise((resolve) => {
+    steered = resolve
+  })
+  const r = await runPi({
+    write: true,
+    prompt: 'write two files',
+    answers: [heldUntil(signal, ['probe_write', 'probe_write'])],
+    during: async ({ steer, logged }) => {
+      // While the model is still answering the first request: the prompt has started.
+      while (!logged().includes('"user"')) await sleep(20)
+      await sleep(300)
+      await steer('only look, do not write')
+      await sleep(400)
+      steered()
+    },
+  })
+  assert.equal(r.code, 0, r.stderr)
+  const ends = r.events.filter((e) => e.end === 'probe_write')
+  assert.equal(ends.length, 2, JSON.stringify(r.events))
+  for (const end of ends) {
+    assert.equal(end.error, true)
+    assert.match(end.text, /fleet blocked this tool/)
+  }
+  assert.ok(!r.events.some((e) => e.ran === 'probe_write'), 'a blocked probe_write ran')
+  // Blocked before pi even started the steer as a user message.
+  const steerStart = r.events.findIndex((e) => e.user === 'only look, do not write')
+  assert.ok(steerStart === -1 || steerStart > r.events.findIndex((e) => e.end === 'probe_write'), JSON.stringify(r.events))
+})
+
+test(
+  'a marked prompt may write, and a steer that arrives while a tool runs blocks the calls that tool makes after it',
+  piOnly,
+  async () => {
+    const r = await runPi({
+      write: true,
+      prompt: 'write, then nest',
+      answers: [async (res) => streamOf(res, { tools: ['probe_write'] }), async (res) => streamOf(res, { tools: ['probe_outer'] })],
+      during: async ({ steer, nestGo, logged }) => {
+        // probe_outer runs, and waits: the steer comes in meanwhile, then it calls probe_write.
+        while (!logged().includes('"ran":"probe_outer"')) await sleep(20)
+        await steer('read only from here')
+        await sleep(400)
+        nestGo()
+      },
+    })
+    assert.equal(r.code, 0, r.stderr)
+    assert.ok(
+      r.events.some((e) => e.ran === 'probe_write'),
+      `the marked prompt's write did not run: ${JSON.stringify(r.events)}`,
+    )
+    assert.ok(
+      r.events.some((e) => e.nested === 'blocked'),
+      JSON.stringify(r.events),
+    )
+  },
+)
+
+test('the gate blocks a tool by its exact name: one named Read is not read', piOnly, async () => {
+  const r = await runPi({ prompt: 'look', answers: [async (res) => streamOf(res, { tools: ['Read'] })] })
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(
+    r.events.filter((e) => e.end === 'Read').map((e) => e.error),
+    [true],
+  )
+  assert.ok(!r.events.some((e) => e.ran === 'Read'))
+})
+
+test('an extension loaded before the gate does not open what the gate blocks', piOnly, async () => {
+  const r = await runPi({ prompt: 'look', order: [PROBE, GATE], answers: [async (res) => streamOf(res, { tools: ['probe_write'] })] })
+  assert.equal(r.code, 0, r.stderr)
+  assert.ok(r.events.some((e) => e.end === 'probe_write' && e.error))
+  assert.ok(!r.events.some((e) => e.ran === 'probe_write'))
+})
+
+test('the handshake in a real pi: ready at its first line, and with no go no model request and no tool runs', piOnly, async () => {
+  const r = await runPi({
+    prompt: 'write it',
+    write: true,
+    go: false,
+    waitMs: 3000,
+    answers: [async (res) => streamOf(res, { tools: ['probe_write'] })],
+  })
+  assert.equal(r.proofAtFirstLine, `ready ${await readyProof(r.key)}`)
+  assert.equal(r.requests, 0, 'the model was asked before the go')
+  assert.ok(!r.events.some((e) => e.ran), JSON.stringify(r.events))
+})

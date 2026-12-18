@@ -1,7 +1,7 @@
 import type { SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 import { pi } from '../../hooks/adapters/pi'
-import { arrange, gateLoads, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
+import { arrange, gateLoads, inboxOf, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
 
@@ -53,8 +53,8 @@ const CAPTURED = [
   { type: 'tool_execution_start', toolCallId: 'c5', toolName: 'mcp__radius__query', args: { q: 'x' } },
 ]
 
-const INBOX = '/home/u/.claude/agent-fleet/inbox/pi-a1.jsonl'
-const EXTENSION = ['-e', `${ROOT}/pi-extension/gate.ts`, '-e', `${ROOT}/pi-extension/inbox.ts`]
+const INBOX = inboxOf('pi')
+const EXTENSION = ['-e', `${ROOT}/pi-extension/gate.ts`]
 const SESSION = ['--session-id', 'pi-a1']
 // A run that starts read-only loads no project .pi resources and no MCP servers; the gate holds its tools.
 const READ_ONLY = ['-na', '--no-mcp']
@@ -337,11 +337,23 @@ test('the missing-credential message names any provider, with or without the fin
 test('any other pi failure keeps the raw exit and stderr', async ($, on) => {
   expect(pi.failure({ code: 1, signal: null }, 'Error: rate limited\n')).toBeUndefined()
   expect(pi.failure({ code: 0, signal: null }, MISSING_KEY)).toBeUndefined()
-  const store = arrange(on, [], [{ stream: 'stderr', text: 'Error: rate limited\n' }], 1)
+  // pi got as far as its session line, so its gate was checked: the failure is pi's own.
+  const header = { stream: 'stdout' as const, text: `${JSON.stringify({ type: 'session', version: 3, id: 'pi-a1', cwd: '/work' })}\n` }
+  const store = arrange(on, [], [header, { stream: 'stderr', text: 'Error: rate limited\n' }], 1)
   store.seed('a1', { harness: 'pi' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(result.answer).toContain('pi exited with 1.\nError: rate limited')
+})
+
+test('pi that exits before printing anything did not start its task, and the answer says so with its stderr', async ($, on) => {
+  const store = arrange(on, [], [{ stream: 'stderr', text: 'Error: out of memory\n' }], 1)
+  store.seed('a1', { harness: 'pi' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const { result } = await runTurn($)
+  expect(result.answer).toContain(
+    "pi did not run: it exited before fleet's gate reported itself loaded, so its task never started.\nError: out of memory",
+  )
 })
 
 const PI_SPAWN = {

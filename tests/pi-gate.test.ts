@@ -3,11 +3,10 @@
 // opens with one exactly when its own message (or every message of a batch) says tools: write, outside
 // plan mode. What the gate makes of markers is tested on the gate (pi-extension/test/gate.test.mjs).
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
-import { bottom, isMarked, run, runTurn, type Spawn, STEP, type Write } from './helpers'
+import { bottom, isInbox, isMarked, run, runTurn, type Spawn, STEP, type Write } from './helpers'
 
 type TestOn = Parameters<TestBody>[1]
 
-const INBOX = '/home/u/.claude/agent-fleet/inbox/pi-a1.jsonl'
 const OPEN = [
   { type: 'session', version: 3, id: 'pi-a1', cwd: '/work' },
   { type: 'message_start', message: { role: 'assistant', provider: 'google', model: 'gemini-2.5-flash' } },
@@ -56,7 +55,7 @@ function piWorld(on: TestOn, spawns: Spawn[], writes: Write[], mode = 'default')
 }
 // The inbox's lines as pi reads them, the last write's.
 const inboxLines = (writes: Write[]) =>
-  (writes.filter((w) => w.path === INBOX && w.text !== '').at(-1)?.text ?? '')
+  (writes.filter((w) => isInbox('pi', w.path) && w.text !== '').at(-1)?.text ?? '')
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as unknown)

@@ -1,4 +1,4 @@
-// fleet's side of pi's gate (pi-extension/gate.ts). pi starts with all its tools; the gate lets a tool
+// fleet's side of pi's gate (pi-extension/gate.ts), whose header has the start handshake. pi starts with all its tools; the gate lets a tool
 // other than read, grep, find and ls run only while the newest user message carries a write marker:
 // a first line `fleet-gate: write <nonce> <mac>`, the mac an HMAC-SHA256 of the nonce under a key made
 // for this run alone. fleet writes the marker only for a message whose own tools line says write, outside
@@ -36,6 +36,8 @@ export const MARKER_PREFIX = 'fleet-gate: write'
 // What the gate writes over the key file once it is loaded: proof that this run's gate, holding this
 // run's key, is in place.
 export const readyProof = (key: string) => hmacHex(key, 'ready')
+// What fleet writes over the ready proof once it has checked it: the gate lets the task start on it.
+export const goProof = async (key: string) => `go ${await hmacHex(key, 'go')}`
 
 export type Gate = {
   readonly key: string // 32 random bytes, hex

@@ -158,7 +158,7 @@ export const pi = {
   // edits or runs commands only when it says `tools: write` itself; the next one is read-only again.
   toolsPerMessage: 'read',
   thinking: THINKING,
-  // pi's own command, with the inbox extension: nothing to install.
+  // pi's own command, with fleet's gate extension, which also delivers the inbox: nothing to install.
   relay: {},
   start: ({ choice, prompt, agentId, root, inbox, gate }) => {
     // Never without the gate: pi has all its tools, and nothing else holds a message to read-only.
@@ -169,10 +169,9 @@ export const pi = {
         '-p',
         '--mode',
         'json',
+        // The gate also reads the inbox: a message takes effect in it before pi queues it.
         '-e',
         `${root}/pi-extension/gate.ts`,
-        '-e',
-        `${root}/pi-extension/inbox.ts`,
         ...runFlags(choice, agentId),
         ...(choice.thinking ? ['--thinking', choice.thinking] : []),
       ],

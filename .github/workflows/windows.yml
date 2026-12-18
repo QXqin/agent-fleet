@@ -28,6 +28,8 @@ jobs:
         with:
           node-version: 24
       - run: npx --yes pnpm@12.15.0 install --frozen-lockfile
+      # For the gate's test in a real pi run (pi-extension/test/gate-pi.test.mjs).
+      - run: npm install -g --no-audit --no-fund @earendil-works/pi-coding-agent@latest
       # Includes the Windows-only tests: a relay killed outright, an agent that exits leaving a detached
       # child, a starter that dies, and a relay that cannot make its job.
       - run: npx --yes pnpm@12.15.0 run test:relay

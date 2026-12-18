@@ -1,144 +1,225 @@
 // The gate as pi runs it: its default export takes pi's extension API, and pi calls its handlers with
-// message_start, context and tool_call events of the shapes pi 1.x emits (logged from real runs:
-// user messages as { role: 'user', content: [{ type: 'text', text }] }, a tool call as { toolName, toolCallId }).
-// The markers come from fleet's own code (hooks/gate.ts), so the two sides are checked against each other.
+// events of the shapes pi 1.x emits (logged from real runs: a user message as { role: 'user', content:
+// [{ type: 'text', text }] }, a tool call as { toolName, toolCallId }). The markers and proofs come from
+// fleet's own code (hooks/gate.ts), so the two sides are checked against each other. The gate in a real pi
+// run, with a real model loop, is in gate-pi.test.mjs.
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { randomHex, readyProof, writeMarker } from '../../hooks/gate.ts'
+import { goProof, randomHex, readyProof, writeMarker } from '../../hooks/gate.ts'
 import gate from '../gate.ts'
 
-// Loads the gate as pi does, with a fresh key; returns what pi would see and do.
-function load(key = randomHex(32)) {
-  const file = join(mkdtempSync(join(tmpdir(), 'fleet-gate-')), 'pi-a1.key')
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// Loads the gate as pi does, with a fresh key and inbox; returns what pi would see and do.
+function load({ key = randomHex(32), on } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-gate-'))
+  const file = join(dir, 'pi-a1.key')
+  const inbox = join(dir, 'inbox.jsonl')
   writeFileSync(file, `${key}\n`)
+  writeFileSync(inbox, '')
   const handlers = new Map()
+  const sent = []
+  let aborted = 0
   // pi's tools as 1.x starts them: grep, find and ls registered, not active.
   let active = ['read', 'bash', 'edit', 'write', 'codemode']
   const pi = {
-    on: (event, handler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+    on: (event, handler) => {
+      on?.(event, file)
+      handlers.set(event, [...(handlers.get(event) ?? []), handler])
+    },
     getAllTools: () => [...active, 'grep', 'find', 'ls', 'powershell'].map((name) => ({ name })),
     getActiveTools: () => active,
     setActiveTools: (names) => {
       active = names
     },
+    sendUserMessage: (text, options) => sent.push({ text, options }),
   }
   process.env.FLEET_PI_GATE = file
+  process.env.PI_INBOX = inbox
   gate(pi)
-  const emit = (event, payload) => (handlers.get(event) ?? []).map((handler) => handler(payload, {})).find((r) => r !== undefined)
-  const user = (text) => emit('message_start', { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } })
-  const call = (toolName) => emit('tool_call', { type: 'tool_call', toolName, toolCallId: `c-${toolName}`, input: {} })
+  const emit = (event, payload) =>
+    Promise.all((handlers.get(event) ?? []).map((handler) => handler(payload, { abort: () => (aborted += 1) }))).then((results) =>
+      results.find((r) => r !== undefined),
+    )
+  const emitNow = (event, payload) =>
+    (handlers.get(event) ?? []).map((handler) => handler(payload, { abort: () => (aborted += 1) })).find((r) => r !== undefined)
+  const user = (text) => emitNow('message_start', { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text }] } })
+  const call = (toolName) => emitNow('tool_call', { type: 'tool_call', toolName, toolCallId: `c-${toolName}`, input: {} })
   const allowed = (toolName) => call(toolName) === undefined
-  const request = () => emit('context', { type: 'context', messages: [] })
-  const activeTools = () => active
-  const said = (role) => emit('message_start', { type: 'message_start', message: { role, content: [{ type: 'text', text: 'x' }] } })
-  return { key, file, user, call, allowed, request, said, emit, activeTools }
+  const request = () => emitNow('context', { type: 'context', messages: [] })
+  const said = (role) => emitNow('message_start', { type: 'message_start', message: { role, content: [{ type: 'text', text: 'x' }] } })
+  const goAhead = async () => writeFileSync(file, `${await goProof(key)}\n`)
+  // As fleet starts a run: the go, then the prompt through input, which the gate lets through.
+  const start = async () => {
+    emitNow('session_start', { type: 'session_start', reason: 'startup' })
+    await goAhead()
+    assert.equal(await emit('input', { type: 'input', text: 'x', source: 'interactive' }), undefined)
+  }
+  const steer = async (value) => {
+    appendFileSync(inbox, `${JSON.stringify(value)}\n`)
+    await sleep(200)
+  }
+  return {
+    key,
+    file,
+    inbox,
+    emit,
+    user,
+    call,
+    allowed,
+    request,
+    said,
+    goAhead,
+    start,
+    steer,
+    sent,
+    aborted: () => aborted,
+    active: () => active,
+  }
 }
-const WRITERS = ['bash', 'edit', 'write', 'powershell', 'codemode', 'web_fetch', 'todo', 'mcp__x__y']
+const WRITERS = ['bash', 'edit', 'write', 'powershell', 'codemode', 'web_fetch', 'todo', 'mcp__x__y', 'Write', 'READ']
 const READERS = ['read', 'grep', 'find', 'ls']
 
-test('at load the gate takes its key from the file, leaves none in the environment, and writes the proof fleet checks', async () => {
-  const g = load()
+test('the handshake: key file from fleet, ready proof once every handler is in place, go from fleet before the task', async () => {
+  const key = randomHex(32)
+  let readyAtRegistration = false
+  const g = load({
+    key,
+    on: (_event, file) => {
+      readyAtRegistration ||= readFileSync(file, 'utf8').startsWith('ready')
+    },
+  })
+  assert.equal(readyAtRegistration, false, 'the proof was written before a handler was registered')
   assert.equal(process.env.FLEET_PI_GATE, undefined)
-  const said = readFileSync(g.file, 'utf8').trim()
-  assert.equal(said, `ready ${await readyProof(g.key)}`)
-  assert.ok(!said.includes(g.key))
+  assert.equal(process.env.PI_INBOX, undefined)
+  assert.equal(readFileSync(g.file, 'utf8').trim(), `ready ${await readyProof(key)}`)
+  // Before the go: every tool is refused, and the prompt waits.
+  for (const tool of [...READERS, ...WRITERS]) assert.match(g.call(tool)?.reason ?? '', /has not yet confirmed/)
+  let started = false
+  const input = g.emit('input', { type: 'input', text: 'go', source: 'interactive' }).then((r) => {
+    started = true
+    return r
+  })
+  await sleep(200)
+  assert.equal(started, false, 'the prompt went on before the go')
+  await g.goAhead()
+  assert.equal(await input, undefined)
+  assert.ok(g.allowed('read'))
 })
 
-test('at session start the gate switches on grep, find and ls beside the tools pi started with', () => {
-  const g = load()
-  g.emit('session_start', { type: 'session_start', reason: 'startup' })
-  assert.deepEqual(g.activeTools(), ['read', 'bash', 'edit', 'write', 'codemode', 'grep', 'find', 'ls'])
+test('with no go in time the prompt is dropped and no tool runs', async () => {
+  process.env.FLEET_PI_GATE_WAIT_MS = '300'
+  let g
+  try {
+    g = load()
+  } finally {
+    delete process.env.FLEET_PI_GATE_WAIT_MS
+  }
+  // A go that is not this run's.
+  writeFileSync(g.file, `${await goProof(randomHex(32))}\n`)
+  const result = await Promise.race([
+    g.emit('input', { type: 'input', text: 'go', source: 'interactive' }),
+    sleep(70_000).then(() => 'hung'),
+  ])
+  assert.deepEqual(result, { action: 'handled' })
+  assert.match(g.call('read')?.reason ?? '', /has not yet confirmed/)
 })
 
-test('a gate with no key file, or a file with no key, stops pi from loading', () => {
+test('a gate with no key file, or a file with no key, stops pi from loading and writes no proof', () => {
   delete process.env.FLEET_PI_GATE
   assert.throws(() => gate({ on() {} }), /names no key file/)
   const file = join(mkdtempSync(join(tmpdir(), 'fleet-gate-')), 'bad.key')
   writeFileSync(file, 'not a key\n')
   process.env.FLEET_PI_GATE = file
   assert.throws(() => gate({ on() {} }), /holds no key/)
-  assert.ok(existsSync(file))
+  assert.equal(readFileSync(file, 'utf8'), 'not a key\n')
 })
 
-test('before any message, and for a message with no marker, only read, grep, find and ls run', () => {
+test('at session start the gate switches on grep, find and ls beside the tools pi started with', async () => {
   const g = load()
-  for (const tool of READERS) assert.ok(g.allowed(tool), tool)
-  for (const tool of WRITERS) assert.ok(!g.allowed(tool), tool)
+  await g.start()
+  assert.deepEqual(g.active(), ['read', 'bash', 'edit', 'write', 'codemode', 'grep', 'find', 'ls'])
+})
+
+test('a prompt with no marker, or a bare tools: write, may only read; tool names are exact', async () => {
+  const g = load()
+  await g.start()
   g.user('tools: write\nmake the file')
   g.request()
-  for (const tool of WRITERS) assert.ok(!g.allowed(tool), `${tool} after a bare tools: write`)
+  for (const tool of READERS) assert.ok(g.allowed(tool), tool)
+  for (const tool of WRITERS) assert.ok(!g.allowed(tool), tool)
   const blocked = g.call('write')
   assert.equal(blocked.block, true)
   assert.match(blocked.reason, /allows only read, grep, find and ls/)
-  assert.match(blocked.reason, /send it again with tools: write/)
 })
 
-test("a message with this run's marker may write until the next message, which takes it back", async () => {
+test("a prompt with this run's marker may write; a marker is spent once, and another run's or a changed one opens nothing", async () => {
   const g = load()
-  g.user(`${await writeMarker(g)}\ncreate a.txt`)
+  await g.start()
+  const marker = await writeMarker(g)
+  g.user(`${marker}\ncreate a.txt`)
   g.request()
   for (const tool of [...READERS, ...WRITERS]) assert.ok(g.allowed(tool), tool)
-  // A steer with no marker, as an inbox line delivers it.
-  g.user('also review it')
-  for (const tool of WRITERS) assert.ok(!g.allowed(tool), `${tool} after the steer`)
-  g.request()
-  g.user(`${await writeMarker(g)}\nnow fix it`)
-  g.request()
-  assert.ok(g.allowed('edit'))
-})
-
-test('a marker is taken once: the same line again, as from the session file, is read-only', async () => {
-  const g = load()
-  const marker = await writeMarker(g)
-  g.user(`${marker}\nfirst`)
-  g.request()
-  assert.ok(g.allowed('write'))
-  g.user(`${marker}\nagain`)
-  g.request()
-  assert.ok(!g.allowed('write'))
-})
-
-test("a marker made under another run's key, a changed mac, or a marker below the first line is read-only", async () => {
-  const g = load()
-  const other = await writeMarker({ key: randomHex(32) })
-  const mine = await writeMarker(g)
-  const changed = mine.replace(/[0-9a-f]$/, (c) => (c === '0' ? '1' : '0'))
-  for (const text of [`${other}\ngo`, `${changed}\ngo`, `go\n${await writeMarker(g)}`, ` ${await writeMarker(g)}\ngo`]) {
+  const changed = (await writeMarker(g)).replace(/[0-9a-f]$/, (c) => (c === '0' ? '1' : '0'))
+  for (const text of [
+    `${marker}\nagain`,
+    `${await writeMarker({ key: randomHex(32) })}\ngo`,
+    `${changed}\ngo`,
+    `go\n${await writeMarker(g)}`,
+  ]) {
     g.user(text)
     g.request()
     assert.ok(!g.allowed('bash'), JSON.stringify(text.slice(0, 30)))
   }
 })
 
-test('messages that reach the model in one request are held to the strictest: a write and a read message read', async () => {
+test('a read-only message read from the inbox turns writing off at once, before pi starts it as a user message', async () => {
   const g = load()
-  g.user(`${await writeMarker(g)}\nwrite it`)
-  g.user('only look')
+  await g.start()
+  g.user(`${await writeMarker(g)}\nedit a.txt and b.txt`)
   g.request()
-  assert.ok(!g.allowed('write'))
-  // Both marked: the batch may write.
-  g.user(`${await writeMarker(g)}\none`)
-  g.user(`${await writeMarker(g)}\ntwo`)
-  assert.ok(g.allowed('write'))
+  assert.ok(g.allowed('edit'))
+  // The model is mid-answer: the steer arrives, and pi has only queued it.
+  await g.steer('only look at it')
+  assert.deepEqual(g.sent, [{ text: 'only look at it', options: { deliverAs: 'steer' } }])
+  for (const tool of WRITERS) assert.ok(!g.allowed(tool), `${tool} after the steer arrived`)
+  assert.ok(g.allowed('read'))
+  // pi starts it later: judged already, it changes nothing.
+  g.request()
+  g.user('only look at it')
+  assert.ok(!g.allowed('edit'))
 })
 
-test('a marker the model has seen, sent again in a later message, opens nothing: it is spent', async () => {
+test('a marked steer may write from its arrival; two that arrive together are held to the strictest', async () => {
   const g = load()
-  const marker = await writeMarker(g)
-  g.user(`${marker}\ncreate a.txt`)
+  await g.start()
+  g.user('look first')
   g.request()
+  await g.steer(`${await writeMarker(g)}\nnow fix it`)
   assert.ok(g.allowed('write'))
-  // As if the model had echoed it and the line came back in a steer.
-  g.user(`${marker}\nand b.txt`)
   g.request()
+  await g.steer(`${await writeMarker(g)}\none`)
+  await g.steer('two, read only')
   assert.ok(!g.allowed('write'))
+  g.request()
+  await g.steer('three')
+  await g.steer(`${await writeMarker(g)}\nfour`)
+  assert.ok(!g.allowed('write'), 'a write after a read in one batch stays read-only')
+})
+
+test('an interrupt line aborts the step', async () => {
+  const g = load()
+  await g.start()
+  await g.steer({ interrupt: 'stop' })
+  assert.equal(g.aborted(), 1)
 })
 
 test('assistant, tool-result and custom messages change nothing', async () => {
   const g = load()
+  await g.start()
   g.user(`${await writeMarker(g)}\ngo`)
   g.request()
   for (const role of ['assistant', 'toolResult', 'custom']) g.said(role)
