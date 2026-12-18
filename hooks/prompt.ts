@@ -95,7 +95,8 @@ function isHeader(line: string, adapter: PromptAdapter): boolean {
 }
 
 export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {
-  const lines = text.trimStart().split('\n')
+  // A Windows prompt can end its lines with CRLF, or mix them: an option line ends at either.
+  const lines = text.trimStart().split(/\r?\n/)
   let end = 0
   while (end < lines.length && isHeader(lines[end] ?? '', adapter)) end += 1
   if (end === 0) return { prompt: text }

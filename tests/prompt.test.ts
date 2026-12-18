@@ -560,6 +560,27 @@ function briefFiles(on: TestOn, files: Record<string, { text?: string; size?: nu
   })
 }
 
+test('option lines ending in CRLF, or mixed with LF, are read for both harnesses, and the task keeps its text', () => {
+  for (const adapter of [codex, pi]) {
+    const model = adapter === pi ? 'google/gemini-2.5-flash' : 'gpt-6-luna'
+    const crlf = promptOf(`model: ${model}\r\ntools: read\r\nthinking: high\r\nreview a.ts\r\nthen b.ts`, adapter)
+    expect(crlf).toEqual({ prompt: 'review a.ts\nthen b.ts', model, tools: 'read', thinking: 'high' })
+    const mixed = promptOf(`tools: read\nmodel: ${model}\r\nreview a.ts`, adapter)
+    expect(mixed).toEqual({ prompt: 'review a.ts', model, tools: 'read' })
+    expect(promptOf(`${adapter.name}-help\r\n`, adapter).help).toBe(true)
+  }
+})
+
+test('a CRLF tools: write reaches pi as writable, and the task without the line', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(lines))
+  store.seed('a1', { harness: 'pi' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\r\ngo' })
+  await run($)
+  expect(spawns[0]?.argv).not.toContain('--tools')
+  expect(taskOf(spawns[0]?.input)).toBe('go')
+})
+
 test('a brief line takes a Windows drive path, with either slash, and refuses a drive-relative one', () => {
   expect(promptOf('brief: C:/briefs/shared.md\ngo', codex).brief).toBe('C:/briefs/shared.md')
   expect(promptOf('brief: d:\\briefs\\shared.md\ngo', codex).brief).toBe('d:\\briefs\\shared.md')
