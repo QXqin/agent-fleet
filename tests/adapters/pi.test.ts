@@ -82,7 +82,8 @@ test('a prompt starting with @ reaches pi as the message, not as a file argument
   expect(spawns[0]?.input).toBe('@README.md summarise this')
 })
 
-test("a writable pi run takes pi's default tools: no tools flag, and the project's trusted .pi resources", async ($, on) => {
+// What pi does with these flags is pi's: the contact check (scripts/contacts-check.mjs) runs them against the installed pi.
+test('a tools: write message starts pi with no --tools, -na or --no-mcp flag', async ($, on) => {
   const spawns: Spawn[] = []
   arrangePi(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'tools: write\ngo' })

@@ -2,7 +2,7 @@
 
 ## Option lines
 
-Ask in plain language: "Have codex review src/api". With no option lines a Codex worker can do everything its harness allows: read and edit files and run commands in its sandbox. A pi worker with no tools line is read-only. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups; `tools: read` makes a run read-only and `tools: write` makes a pi run writable.
+Ask in plain language: "Have codex review src/api". With no option lines a Codex worker can do everything its harness allows: read and edit files and run commands in its sandbox. A pi message with no tools line is read-only. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups, except a pi tools line, which holds for its own message only; `tools: read` makes a run read-only and `tools: write` makes one pi message writable.
 
 | Line | Effect |
 | --- | --- |
@@ -11,7 +11,7 @@ Ask in plain language: "Have codex review src/api". With no option lines a Codex
 | `model: <provider>/<id>` | Model `id` on the model provider `provider`, which must be a `[model_providers]` entry in your Codex config (`~/.codex/config.toml`), for example `myprovider/gpt-6-sol`. A provider name has only letters, digits, `_`, `-` and `.`; any other is refused. Tier words do not apply after the slash |
 | `model: <tier>` | The newest model of that tier that Codex lists: `luna` (fast), `terra` (balanced), `sol` (workhorse) or `astra` (frontier); a tier with no listed model is refused. `astra` is for any work that needs judgement, reasoning, design or review; the other tiers are for clear, fully specified mechanical work only. With no model line, the first message runs the model file's default, else the newest listed `sol` model, then Codex's own default when none is listed; follow-ups keep the agent's model |
 | `tools: read` | Read-only, whatever the permission mode |
-| `tools: write` | Writable. For Codex the same as no tools line; for pi, the only way to give it bash, edit and write. In plan mode the run stays read-only |
+| `tools: write` | Writable. For Codex the same as no tools line, and it carries over. For pi, the only way to give it bash, edit and write, for this message only: the next message without it is read-only. In plan mode the run stays read-only, and nothing is kept |
 | `thinking: <level>` | Reasoning effort, `minimal` to `persistent`; an unknown level is refused |
 | `brief: <path>` | Puts the text of that file before this message's task, for this message only; not kept for follow-ups. The path is absolute with no spaces (it cannot be quoted): from `/`, or on Windows from a drive, as `C:/briefs/a.md`, and the file is at most 65,536 bytes; a relative, missing, unreadable or larger file is refused |
 | `fleet-help` | Lists the options instead of running the worker |

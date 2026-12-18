@@ -6,7 +6,7 @@ A Claude Code plugin that runs the [Codex CLI](https://github.com/openai/codex) 
 
 Claude spends Claude tokens only to write the task and read the answer. The worker's model calls go to your Codex or pi account.
 
-**Default access:** a Codex worker edits files and runs commands inside the project folder, in Codex's sandbox, and asks you before it does more; in bypass mode anything past the sandbox is denied instead. A pi worker is read-only unless its prompt says `tools: write`; with that line it has your user account's access to files and commands, with no sandbox and no permission dialogs. See [Permissions](#permissions).
+**Default access:** a Codex worker edits files and runs commands inside the project folder, in Codex's sandbox, and asks you before it does more; in bypass mode anything past the sandbox is denied instead. Each pi message is read-only unless that message says `tools: write`; for that message it has your user account's access to files and commands, with no sandbox and no permission dialogs. See [Permissions](#permissions).
 
 ## Install
 
@@ -44,7 +44,7 @@ Use a fleet:codex agent with tools: read to summarize this project's README.md i
 
 | Run | Codex | pi |
 | --- | --- | --- |
-| No tools line | Writable, as below | Read-only, as below |
+| No tools line | Writable, as below; a tools line carries over to follow-ups | Read-only, as below; a tools line holds for its own message only |
 | Read-only: `tools: read`, or Claude Code's plan mode | Runs commands in a sandbox that blocks file changes | Has only read, grep, find and ls |
 | Writable: `tools: write` | Edits inside the project folder, in Codex's sandbox. Asks you in a Claude Code dialog before it does more; in bypass or don't-ask mode, denies it without a dialog | Edits files and runs commands as you, and never asks |
 

@@ -172,9 +172,9 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
     lines.push(`model: <name>       a model and thinking level from ~/.claude/agent-fleet/models.json: ${namedText(named)}.`)
   if (adapter.tiers) lines.push(`model: <tier>       the newest listed model of that tier: ${tierText(adapter)}.`)
   const noLine = readOnlyByDefault(adapter)
-    ? `read-only, as tools: ${toolModes(adapter)[0]}; write only with a tools line naming it`
-    : 'everything the harness allows; read: read-only'
-  lines.push(`tools: ${toolModes(adapter).join('|')}   no line: ${noLine}. It carries over:`)
+    ? `read-only, as tools: ${toolModes(adapter)[0]}. A tools line holds for its own message only, never a later one:`
+    : 'everything the harness allows; read: read-only. It carries over:'
+  lines.push(`tools: ${toolModes(adapter).join('|')}   no line: ${noLine}`)
   lines.push(...toolLines(adapter))
   if (adapter.thinking.length > 0)
     lines.push(`thinking: <level>   passed to ${name} as its thinking level: ${adapter.thinking.join(', ')}.`)
@@ -233,7 +233,7 @@ export function descriptionOf(adapter: HelpAdapter, models: readonly string[], g
     ' Use it for work that benefits from a different model family, or to run coding slices in parallel without spending your own model.'
   const skill = `${MODEL_RULE} Load the \`${GUIDE_SKILL}\` skill before starting the first fleet agent in a session.`
   const noLine = readOnlyByDefault(adapter)
-    ? `no tools line runs it read-only; \`tools: ${toolModes(adapter).at(-1)}\` lets it edit and run commands`
+    ? `no tools line runs it read-only; \`tools: ${toolModes(adapter).at(-1)}\` lets it edit and run commands for that message only`
     : 'no tools line runs it writable'
   return `${adapter.about}${when}${skill} Top lines: ${top.join(' ')}; ${noLine}.${names}${tiers} \`fleet-help\` for more.${steer}`
 }

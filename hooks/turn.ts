@@ -294,10 +294,15 @@ async function begin(
   // The prompt's own thinking line wins over a named combination's.
   const thinking = asked.thinking ?? resolved?.thinking
 
+  // A harness whose tools line holds for one message keeps none: not this message's, and not one an
+  // earlier release stored.
+  const perMessage = adapter.toolsPerMessage !== undefined
+  const { tools: heldTools, ...kept } = held ?? {}
   const merged: Choice = {
-    ...held,
+    ...kept,
+    ...(heldTools && !perMessage ? { tools: heldTools } : {}),
     ...(model ? { model } : {}),
-    ...(asked.tools ? { tools: asked.tools } : {}),
+    ...(asked.tools && !perMessage ? { tools: asked.tools } : {}),
     ...(thinking ? { thinking } : {}),
   }
   const changed = merged.model !== held?.model || merged.tools !== held?.tools || merged.thinking !== held?.thinking
@@ -307,13 +312,13 @@ async function begin(
   const anyway = record.rebuilt
     ? `fleet has no record of the permission mode this agent was spawned with, so it runs read-only. Start a new agent to run it with your current mode.`
     : 'To run it anyway, start a new agent with `tools: write`, outside plan mode; or ask a harness that can enforce read-only.'
-  // Plan mode is read-only whatever tools line the prompt carries. No tools line, given or kept, runs the
-  // adapter's default: never stored, so a later tools line or a changed default decides the next run.
+  // Plan mode is read-only whatever tools line the prompt carries. A per-message harness runs this
+  // message's own tools line, else its read-only value.
   const chosen: Choice =
     mode === 'plan'
       ? { ...merged, tools: readOnlyTools(adapter) }
-      : merged.tools === undefined && adapter.defaultTools !== undefined
-        ? { ...merged, tools: adapter.defaultTools }
+      : perMessage
+        ? { ...merged, tools: asked.tools ?? adapter.toolsPerMessage }
         : merged
   const project = chosen.tools === 'read' ? adapter.projectConfig : undefined
   const ownHome = project?.own ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined

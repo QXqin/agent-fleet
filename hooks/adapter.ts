@@ -30,10 +30,11 @@ export type Adapter = {
   }
   // The only values a tools line may take, each with what the worker can do under it; the first is read-only.
   readonly tools: Readonly<Record<string, string>>
-  // Optional: the tools value a run with no tools line gets, one of `tools`; without it, such a run gets
-  // everything the harness allows. A harness that cannot hold a writable run to the project names its
-  // read-only value here, so writing takes an explicit `tools: write`.
-  readonly defaultTools?: string
+  // Optional: the tools value of a message with no tools line, one of `tools`. With it, a tools line holds
+  // for its own message alone and is never kept, so each message that needs more says so; without it, a
+  // tools line carries over to the agent's later messages and none gets everything the harness allows.
+  // A harness that nothing but its tool list keeps to the project names its read-only value here.
+  readonly toolsPerMessage?: string
   readonly thinking: readonly string[]
   // What a usage event counts: each-call, the tokens of one model call, which add up to the run's use;
   // context-size, the session's context so far, which a sum would count again at each call.
@@ -93,13 +94,13 @@ export type Adapter = {
   failure?(exit: ProcessSpawnResult, stderr: string): { message: string; sessionLost?: boolean } | undefined
 }
 
-export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'defaultTools'>
+export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'toolsPerMessage'>
 
 export const toolModes = (adapter: Pick<Adapter, 'tools'>): string[] => Object.keys(adapter.tools)
 // The read-only mode, which plan mode forces.
 export const readOnlyTools = (adapter: Pick<Adapter, 'tools'>): string => toolModes(adapter)[0] ?? 'read'
 // Whether a run with no tools line is read-only.
-export const readOnlyByDefault = (adapter: Pick<Adapter, 'tools' | 'defaultTools'>): boolean =>
-  adapter.defaultTools !== undefined && adapter.defaultTools === readOnlyTools(adapter)
+export const readOnlyByDefault = (adapter: Pick<Adapter, 'tools' | 'toolsPerMessage'>): boolean =>
+  adapter.toolsPerMessage !== undefined && adapter.toolsPerMessage === readOnlyTools(adapter)
 export type TierAdapter = Pick<Adapter, 'name' | 'tiers'>
 export type HelpAdapter = PromptAdapter & Pick<Adapter, 'bin' | 'about' | 'tiers'>

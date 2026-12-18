@@ -121,7 +121,7 @@ export const pi = {
   bin: 'pi',
   usageReports: 'each-call',
   about:
-    "pi CLI agent: any provider's model that pi offers; read-only unless its prompt says `tools: write`, then pi's own tools edit files and run commands as you, with no sandbox and no questions.",
+    "pi CLI agent: any provider's model that pi offers; each message read-only unless that message says `tools: write`, then pi's own tools edit files and run commands as you for that message, with no sandbox and no questions.",
   // A table under a header row: provider, model, then its limits.
   catalogue: {
     argv: ['pi', '--list-models'],
@@ -148,9 +148,9 @@ export const pi = {
     read: 'pi has only read, grep, find and ls: it cannot edit files or run commands.',
     write: 'pi has its default tools (read, bash, edit, write) and runs them as you, with no sandbox and no questions.',
   },
-  // pi has no sandbox and never asks: nothing but its tool list keeps a run to the project, so a run
-  // edits or runs commands only when its prompt says `tools: write`.
-  defaultTools: 'read',
+  // pi has no sandbox and never asks: nothing but its tool list keeps a run to the project, so a message
+  // edits or runs commands only when it says `tools: write` itself; the next one is read-only again.
+  toolsPerMessage: 'read',
   thinking: THINKING,
   // pi's own command, with the inbox extension: nothing to install.
   relay: {},
