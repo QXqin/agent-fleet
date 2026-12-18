@@ -26,6 +26,24 @@
 
 A `model:` line's value is a name from the file first, then a tier word, then a model id. A combination's `thinking` applies unless the prompt has its own `thinking:` line. A first message with no model line runs the file's default, then the default tier, then the harness's own default. fleet reads the file at session start and again at each agent start, so a new or changed name works at the next agent start without a restart. The list of names in the agent type's description is from session start; a restart refreshes it. An invalid part (bad JSON, an unknown harness, a bad name, a missing `model`, a `thinking` level the harness does not take, a `default` that names no entry) is skipped, the rest is kept, and fleet logs one line per skipped part when it reads a changed file.
 
+## A default model
+
+With no model line, a first message runs the harness's `default` name from this file, before the Codex default tier (the newest listed `sol` model) and before the harness's own default. To make Codex run `gpt-6.3-astra` unless a prompt names another model, name it as the Codex default:
+
+```json
+{
+  "codex": {
+    "default": "main",
+    "models": { "main": { "model": "gpt-6.3-astra", "thinking": "high", "about": "the default for every Codex worker" } }
+  }
+}
+```
+
+- A literal id, not the tier word `astra`, keeps the default on that model when Codex lists a newer `astra` one.
+- `thinking` is optional; without it the run takes Codex's own reasoning effort.
+- The name works at the next agent start. The `No model line: main.` text in the agent type's description shows after a restart.
+- Check it with `/fleet:models`, which reports a name whose id Codex no longer lists.
+
 ## Model file check
 
 At session start, at most once a day per harness, fleet compares the file's ids with the model list it already fetches in the background, and logs one line naming each name whose id the harness no longer lists; an id on a provider the harness does not list at all (pi lists only providers it has a credential for; Codex lists only its default provider, so it lists no `provider/id`) is not reported. It records the time in `~/.claude/agent-fleet/models-checked.json` and stays silent when a harness cannot list its models.

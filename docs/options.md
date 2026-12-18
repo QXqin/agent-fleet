@@ -2,7 +2,7 @@
 
 ## Option lines
 
-Ask in plain language: "Have codex review src/api". With no option lines a worker can do everything its harness allows: read and edit files and run commands. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups; `tools: read` makes a run read-only.
+Ask in plain language: "Have codex review src/api". With no option lines a Codex worker can do everything its harness allows: read and edit files and run commands in its sandbox. A pi worker with no tools line is read-only. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups; `tools: read` makes a run read-only and `tools: write` makes a pi run writable.
 
 | Line | Effect |
 | --- | --- |
@@ -11,9 +11,9 @@ Ask in plain language: "Have codex review src/api". With no option lines a worke
 | `model: <provider>/<id>` | Model `id` on the model provider `provider`, which must be a `[model_providers]` entry in your Codex config (`~/.codex/config.toml`), for example `myprovider/gpt-6-sol`. A provider name has only letters, digits, `_`, `-` and `.`; any other is refused. Tier words do not apply after the slash |
 | `model: <tier>` | The newest model of that tier that Codex lists: `luna` (fast), `terra` (balanced), `sol` (workhorse) or `astra` (frontier); a tier with no listed model is refused. `astra` is for any work that needs judgement, reasoning, design or review; the other tiers are for clear, fully specified mechanical work only. With no model line, the first message runs the model file's default, else the newest listed `sol` model, then Codex's own default when none is listed; follow-ups keep the agent's model |
 | `tools: read` | Read-only, whatever the permission mode |
-| `tools: write` | Writable: the same as no tools line. In plan mode the run stays read-only |
+| `tools: write` | Writable. For Codex the same as no tools line; for pi, the only way to give it bash, edit and write. In plan mode the run stays read-only |
 | `thinking: <level>` | Reasoning effort, `minimal` to `persistent`; an unknown level is refused |
-| `brief: <path>` | Puts the text of that file before this message's task, for this message only; not kept for follow-ups. The path is absolute with no spaces (it cannot be quoted), and the file is at most 65,536 bytes; a relative, missing, unreadable or larger file is refused |
+| `brief: <path>` | Puts the text of that file before this message's task, for this message only; not kept for follow-ups. The path is absolute with no spaces (it cannot be quoted): from `/`, or on Windows from a drive, as `C:/briefs/a.md`, and the file is at most 65,536 bytes; a relative, missing, unreadable or larger file is refused |
 | `fleet-help` | Lists the options instead of running the worker |
 
 For pi, a model line takes a pi `--model` pattern, best as `provider/id` from `pi --list-models`, the same form a Codex model line takes for a provider of the Codex config; pi has no tiers, and with no model line pi runs the model file's default, else its own default. `thinking:` takes `off` to `max`.
@@ -22,7 +22,7 @@ A message to a running agent reaches Codex or pi at its next step; a message sta
 
 The worker process of an agent started with a name (`Agent({ name: 'worker-a' })`) gets that name in `FLEET_AGENT_NAME`, on every turn and when the agent is continued, so a tool server its harness starts can tell which worker it serves; an unnamed agent's process has no such variable. It also gets the model the run passes to the harness in `FLEET_AGENT_MODEL`, a model-file name resolved to its full id (`model: deep` gives `google/gemini-2.5-pro`); a run on the harness's own default model has no such variable.
 
-The plugin's `fleet:delegate` skill tells Claude how to brief, run, steer and check a fleet agent; Claude loads it before starting the first one.
+The plugin's `fleet:guide` skill tells Claude how to brief, run, steer and check a fleet agent; Claude loads it before starting the first one, and when you name fleet, `fleet:codex` or `fleet:pi`. It is not named `delegate`, so a skill of your own by that name keeps it.
 
 ## Plugin settings
 

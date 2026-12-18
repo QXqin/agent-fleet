@@ -2,6 +2,16 @@
 
 Each release is a `chore: release <version>` commit; from 0.13.1 each also has a Git tag and a GitHub release.
 
+## Unreleased
+
+- In Claude Code's bypass mode a Codex worker keeps to its sandbox: the relay denies every request past it, a commit included, where it approved them before. Bypass mode lets Claude's own tools run unasked; it no longer lets another model's harness out of its sandbox.
+- A pi worker with no tools line is read-only. It edits files and runs commands only with `tools: write`, which carries over to its follow-ups. The help, the agent description and the guide skill say so.
+- The plugin's skill is `fleet:guide`, not `fleet:delegate`, so a skill of the person's own named `delegate` keeps that name. It is meant only for runs that name fleet, `fleet:codex` or `fleet:pi`.
+- On Windows the relay starts codex-acp as a plain child and ends its whole process tree with `taskkill /T`. A watcher ends the tree when the relay is killed outright, and the relay ends it when the process that started it is gone.
+- A `brief:` line takes a Windows drive path, such as `C:/briefs/a.md`.
+- `/fleet:models` finds each CLI on PATH without `/bin/sh`, and runs a Windows `.cmd` such as `pi.cmd`.
+- The model file page shows how to make a literal model id, such as `gpt-6.3-astra`, the Codex default.
+
 ## 0.16.0 - 2026-12-12
 
 - A read-only Codex run (`tools: read`, or plan mode) starts in a folder that holds a project `.codex` folder, where it was refused before. fleet marks the working folder and each folder above it untrusted for that run, so Codex leaves the project's config, MCP servers, hooks and exec policies switched off.

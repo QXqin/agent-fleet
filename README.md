@@ -6,7 +6,7 @@ A Claude Code plugin that runs the [Codex CLI](https://github.com/openai/codex) 
 
 Claude spends Claude tokens only to write the task and read the answer. The worker's model calls go to your Codex or pi account.
 
-**Default access:** a worker can edit files and run commands. A Codex worker edits inside the project folder, in Codex's sandbox, and asks you before it does more. A pi worker has your user account's access to files and commands, with no sandbox and no permission dialogs. See [Permissions](#permissions).
+**Default access:** a Codex worker edits files and runs commands inside the project folder, in Codex's sandbox, and asks you before it does more; in bypass mode anything past the sandbox is denied instead. A pi worker is read-only unless its prompt says `tools: write`; with that line it has your user account's access to files and commands, with no sandbox and no permission dialogs. See [Permissions](#permissions).
 
 ## Install
 
@@ -44,11 +44,14 @@ Use a fleet:codex agent with tools: read to summarize this project's README.md i
 
 | Run | Codex | pi |
 | --- | --- | --- |
+| No tools line | Writable, as below | Read-only, as below |
 | Read-only: `tools: read`, or Claude Code's plan mode | Runs commands in a sandbox that blocks file changes | Has only read, grep, find and ls |
-| Writable: the default | Edits inside the project folder, in Codex's sandbox. Asks you in a Claude Code dialog before it does more | Edits files and runs commands as you, and never asks |
+| Writable: `tools: write` | Edits inside the project folder, in Codex's sandbox. Asks you in a Claude Code dialog before it does more; in bypass or don't-ask mode, denies it without a dialog | Edits files and runs commands as you, and never asks |
 
 - Your prompts and the files a worker reads go to that worker's model provider.
-- In Claude Code's default permission mode, fleet allows a plain `git add` or `git commit` from Codex without a dialog.
+- In Claude Code's default permission mode, fleet allows a plain `git add` or `git commit` from Codex without a dialog. In bypass mode Codex cannot commit: its sandbox keeps `.git` read-only and the request is denied.
+- Claude Code's bypass mode lets Claude's own tools run unasked; it never lets a Codex worker out of its sandbox.
+- With no model line Codex runs the newest `sol` model it lists. To run another model by default, such as `gpt-6.3-astra`, name it as the default in the [model file](docs/model-file.md#a-default-model).
 - [docs/permissions.md](docs/permissions.md) covers each permission mode, auto mode, and the limits of a read-only run.
 
 ## More

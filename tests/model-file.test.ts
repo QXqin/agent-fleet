@@ -219,6 +219,21 @@ test("the file's default beats the tier default on a first message with no model
   expect(logged.filter((line) => line.includes('fleet skipped'))).toEqual([])
 })
 
+test('a codex default naming a literal model id runs that model, not the newest sol, and its follow-up keeps it', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(lines))
+  on('store.get', { key: 'models.codex' }, () => ({ value: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra'] }))
+  await withFile($, on, { codex: { default: 'main', models: { main: { model: 'gpt-6.3-astra', thinking: 'high' } } } })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  await run($)
+  expect(spawns[0]?.env?.RELAY_MODEL).toBe('gpt-6.3-astra')
+  expect(JSON.parse(spawns[0]?.env?.RELAY_CONFIG ?? '{}')).toEqual({ reasoning_effort: 'high' })
+  expect(store.record('a1')?.choice).toEqual({ model: 'gpt-6.3-astra', thinking: 'high' })
+  expect(descriptionOf(codex, ['gpt-6.3-astra'], { default: 'main', models: { main: { model: 'gpt-6.3-astra' } } })).toContain(
+    'No model line: main.',
+  )
+})
+
 test('a missing model file changes nothing and logs nothing', async ($, on) => {
   const spawns: Spawn[] = []
   const logged: string[] = []
