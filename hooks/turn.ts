@@ -66,11 +66,11 @@ export async function adapterOf(w: World, $: Engine, agentId: string): Promise<A
   return adapter
 }
 
-// The agent's record as a step reads it: while a resume of it is under way, that resume's terms (its mode
-// and handback), which the record takes only once the spawn is accepted. Everything else is the record's
-// own, read live, so a session saved mid-run is seen.
-export function withResume(w: World, agentId: string, record: AgentRecord): AgentRecord {
-  const terms = w.resuming.get(agentId)?.at(-1)?.terms
+// The agent's record as a step of turnId reads it: the terms (mode and handback) of the resume that started
+// that turn, whether it is still under way or accepted, never another resume's; for any other turn the
+// record's own. Everything else is the record's, read live, so a session saved mid-run is seen.
+export function withResume(w: World, agentId: string, turnId: string, record: AgentRecord): AgentRecord {
+  const terms = w.turnTerms.get(turnId) ?? w.resuming.get(agentId)?.find((entry) => entry.turnId === turnId)?.terms
   if (terms === undefined) return record
   return new Proxy(record, {
     get: (target, key) => (Object.hasOwn(terms, key) ? terms[key as keyof typeof terms] : target[key as keyof AgentRecord]),
@@ -202,7 +202,7 @@ export async function* turnStep(w: World, $: Engine, e: Step, next: Parameters<S
   const adapter = await adapterOf(w, $, agentId)
   const kept = w.records.get(agentId)
   if (adapter === undefined || kept === undefined) return yield* next(e)
-  const record = withResume(w, agentId, kept)
+  const record = withResume(w, agentId, e.turnId, kept)
   if (record.nested) {
     // One another process spawned has no parent run here: its saved answer or the cut-off, never a new run
     // of the harness on the nested agent's prompt.

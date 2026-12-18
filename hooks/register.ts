@@ -163,7 +163,8 @@ export const register: Register = (on, options) => {
     rows: new Map(),
     resuming: new Map(),
     resumes: 0,
-    turnStarts: new Map(),
+    turnTerms: new Map(),
+    spawnWatch: new Set(),
     channels: new Map(),
     nested: new Map(),
     spawns: new Map(),
@@ -291,8 +292,10 @@ export const register: Register = (on, options) => {
       pending = { gen: world.resumes, terms }
       world.resuming.set(resumed, [...(world.resuming.get(resumed) ?? []), pending])
     }
-    // A turn of this agent that starts before next returns has its prompt already: no seed for a later one.
-    const turnsBefore = resumed === undefined ? 0 : (world.turnStarts.get(resumed) ?? 0)
+    // A turn of the agent that starts before next returns has its prompt already: no seed for a later one.
+    // Watched only while this spawn is under way.
+    const turned = new Set<string>()
+    world.spawnWatch.add(turned)
     try {
       const started = await next(
         adapter && choice
@@ -300,7 +303,9 @@ export const register: Register = (on, options) => {
           : e,
       )
       if (started.agentId && adapter && terms) {
-        if ((world.turnStarts.get(started.agentId) ?? 0) === turnsBefore) world.seeds.set(started.agentId, e.prompt)
+        if (!turned.has(started.agentId)) world.seeds.set(started.agentId, e.prompt)
+        // The turn this resume started keeps its terms until it completes, whatever a later resume brings.
+        if (pending?.turnId !== undefined) world.turnTerms.set(pending.turnId, terms)
         // agent.list may lag the first step, so the harness is learned at the spawn. mode: what the person
         // allows Claude itself, which a harness maps to its own modes.
         // A resume, or a teammate brought back, is the same agent: its session, choice and answer stay, and only
@@ -316,6 +321,7 @@ export const register: Register = (on, options) => {
       }
       return started
     } finally {
+      world.spawnWatch.delete(turned)
       // Accepted, the record now has the resume's terms; denied or failed, it never took them.
       if (resumed !== undefined && pending !== undefined) {
         const left = (world.resuming.get(resumed) ?? []).filter((entry) => entry !== pending)
@@ -334,7 +340,10 @@ export const register: Register = (on, options) => {
         world.turns.set(e.turnId, { prompt: '', wake: true })
         return next(e)
       }
-      world.turnStarts.set(e.agentId, (world.turnStarts.get(e.agentId) ?? 0) + 1)
+      for (const watched of world.spawnWatch) watched.add(e.agentId)
+      // A resume under way whose turn this is: the oldest not yet bound to one.
+      const resuming = world.resuming.get(e.agentId)?.find((entry) => entry.turnId === undefined)
+      if (resuming) resuming.turnId = e.turnId
       const parts = messagesOf(rest ?? e.text)
       const prompt = (parts ? parts.join('\n\n') : (rest ?? e.text)) || world.seeds.get(e.agentId)
       world.seeds.delete(e.agentId)
@@ -364,6 +373,7 @@ export const register: Register = (on, options) => {
 
   on('turn.complete', async (_, e, next) => {
     world.turns.delete(e.turnId)
+    world.turnTerms.delete(e.turnId)
     for (const [agentId, job] of world.jobs) if (job.turnId === e.turnId) endJob(world, agentId)
     return next(e)
   })

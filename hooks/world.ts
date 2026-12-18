@@ -12,8 +12,10 @@ import type { Inbox } from './steer'
 // parts: the messages the prompt was made of, each as sent, when it was more than one.
 export type Turn = { prompt: string; parts?: readonly string[]; done?: true; wake?: true }
 
-// A resume's terms until its spawn is accepted: its steps read them, and the record keeps the old ones.
-export type Resuming = { readonly gen: number; readonly terms: { harness: string; handback: boolean; mode: string } }
+// A resume's terms until its spawn is accepted: the steps of the turn it started read them, and the
+// record keeps the old ones. turnId: that turn, the first of the agent's to start once the resume was asked.
+export type Terms = { harness: string; handback: boolean; mode: string }
+export type Resuming = { readonly gen: number; readonly terms: Terms; turnId?: string }
 
 // Facts about an agent are in its record (record.ts); the rest is what runs now, in this process.
 export type World = Steps &
@@ -34,7 +36,8 @@ export type World = Steps &
     inboxes: Map<string, Inbox>
     activity: Map<string, Activity>
     rows: Map<string, string> // a running fleet agent's words for its row in the agent list, drawn by the AgentRow hook
-    resuming: Map<string, Resuming[]> // by agent id: resumes under way, newest last
+    resuming: Map<string, Resuming[]> // by agent id: resumes under way, oldest first
     resumes: number // the last resume's generation
-    turnStarts: Map<string, number> // by agent id: how many of its turns have started in this process
+    turnTerms: Map<string, Terms> // by turn id: an accepted resume's terms, for its turn's steps until it completes
+    spawnWatch: Set<Set<string>> // per spawn under way: the agents a turn started for meanwhile
   }
