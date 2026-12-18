@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -47,10 +47,16 @@ test('a dotted key that would trust one folder beside the table is dropped', () 
   assert.deepEqual(Object.keys(out).sort(), ['mcp_servers.x.enabled', 'projects'])
 })
 
-test('a folder reached through a link is untrusted under its resolved path too', () => {
+test('a folder reached through a link is untrusted under its resolved path too', (t) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'fleet-untrusted-')))
   mkdirSync(join(base, 'real'))
-  symlinkSync(join(base, 'real'), join(base, 'link'))
+  try {
+    symlinkSync(join(base, 'real'), join(base, 'link'))
+  } catch (error) {
+    // Windows makes a symlink only with Developer Mode or as an administrator.
+    if (error.code === 'EPERM') return t.skip('this account may not make a symlink')
+    throw error
+  }
   const { projects } = untrusted({ id: 7, method: 'thread/start', params: { cwd: join(base, 'link') } }).params.config
   assert.deepEqual(projects[join(base, 'link')], UNTRUSTED)
   assert.deepEqual(projects[join(base, 'real')], UNTRUSTED)
@@ -66,8 +72,25 @@ test('a request that opens no thread and carries no config goes through unchange
     assert.deepEqual(untrusted(message), message)
 })
 
-// `cat` stands in for codex: it writes back what the filter sent it.
-const through = (input) => spawnSync(filter, [], { input, encoding: 'utf8', timeout: 20_000, env: { ...process.env, FLEET_CODEX: 'cat' } })
+// A node script stands in for codex: it writes back what the filter sent it, or with FAKE_CODEX_EXIT
+// exits with that code. The filter runs it as `FLEET_CODEX <its own arguments>`, here node and the script;
+// the filter itself runs under node, as a .mjs runs on every platform.
+const fakeCodex = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-untrusted-'))
+  const script = join(dir, 'codex.mjs')
+  writeFileSync(
+    script,
+    'if (process.env.FAKE_CODEX_EXIT) process.exit(Number(process.env.FAKE_CODEX_EXIT))\nprocess.stdin.pipe(process.stdout)\n',
+  )
+  return script
+})()
+const through = (input, env = {}) =>
+  spawnSync(process.execPath, [filter, fakeCodex], {
+    input,
+    encoding: 'utf8',
+    timeout: 20_000,
+    env: { ...process.env, FLEET_CODEX: process.execPath, ...env },
+  })
 
 test('the filter runs as a command, rewrites each line on the way to codex, and passes codex output back', () => {
   const start = {
@@ -101,14 +124,5 @@ test('a message whose text holds a line separator character goes through whole',
 })
 
 test('the filter exits with the exit code of codex', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'fleet-untrusted-'))
-  writeFileSync(join(dir, 'codex'), '#!/bin/sh\nexit 7\n')
-  chmodSync(join(dir, 'codex'), 0o755)
-  const run = spawnSync(filter, [], {
-    input: '',
-    encoding: 'utf8',
-    timeout: 20_000,
-    env: { ...process.env, FLEET_CODEX: join(dir, 'codex') },
-  })
-  assert.equal(run.status, 7)
+  assert.equal(through('', { FAKE_CODEX_EXIT: '7' }).status, 7)
 })

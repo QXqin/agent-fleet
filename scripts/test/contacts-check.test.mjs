@@ -43,13 +43,16 @@ esac`,
   return spawnSync(process.execPath, [SCRIPT], { encoding: 'utf8', env: { PATH: `${dir}:${dirname(process.execPath)}:/usr/bin:/bin` } })
 }
 
-test('every contact point passing exits 0 with one summary line', () => {
+// The contact check and its fake CLIs are shell scripts; it runs on Linux CI, against the Linux CLIs.
+const posixOnly = { skip: process.platform === 'win32' ? 'the contact check runs its probes through sh' : false }
+
+test('every contact point passing exits 0 with one summary line', posixOnly, () => {
   const r = fakes()
   assert.equal(r.status, 0, r.stdout + r.stderr)
   assert.equal(r.stdout, 'all 7 contact points pass\n')
 })
 
-test('a rejected flag and another pi major version each give one line and exit 1', () => {
+test('a rejected flag and another pi major version each give one line and exit 1', posixOnly, () => {
   const r = fakes({ piVersion: '2.0.0', piRun: 'echo "Error: Unknown option: --no-mcp" >&2; exit 1' })
   assert.equal(r.status, 1)
   assert.deepEqual(r.stdout.trim().split('\n'), [
