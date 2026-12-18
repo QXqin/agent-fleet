@@ -37,3 +37,13 @@ test('every harness ships an agent file that declares its name', () => {
     assert.match(front, /^description: .+$/m, `agents/${name}.md has no description`)
   }
 })
+
+test("the guide skill's description asks for it only when the person names fleet, and recommends nothing else", () => {
+  const text = read('skills/guide/SKILL.md')
+  const front = text.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? ''
+  assert.match(front, /^name: guide$/m)
+  const description = front.match(/^description: (.+)$/m)?.[1] ?? ''
+  assert.match(description, /^"Use only when the person has asked for fleet, fleet:codex or fleet:pi by name/)
+  for (const loose of ['right before starting', 'second opinion from', 'Use it for', 'different model family'])
+    assert.ok(!description.includes(loose), loose)
+})

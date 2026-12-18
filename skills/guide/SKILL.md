@@ -19,7 +19,8 @@ A fleet agent runs another coding harness, such as the Codex CLI or pi, as a Cla
 
 - A task that must run commands and change nothing goes to `fleet:codex` with `tools: read`.
 - Each `fleet:pi` message is read-only unless that message says `tools: write`; the line never carries over to a follow-up, and plan mode ignores it. Give the line only when the person asked for pi to edit files or run commands, and give it again on each follow-up that must write.
-- A tools line in a message sent to a running worker changes nothing in that run: its tools were set when the run started.
+- A message to a running pi worker, a steer or an `interrupt:`, follows the same rule: from the moment it arrives, the worker may write only if that message says `tools: write`. A steer without the line takes write access back. Several messages that arrive together may write only if every one says so.
+- The write access of a `tools: write` message lasts until the next message reaches the worker; in that time it may also redo a write an earlier message was refused.
 - A task that must run commands on one of pi's models needs `tools: write`, even when it changes nothing, such as a `gh` query. The brief says to change nothing, and to say in one line and stop if the worker has no shell.
 - A `fleet:pi` worker with `tools: write` gets a brief that names every folder it may change, because nothing else limits it.
 

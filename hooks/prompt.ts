@@ -168,7 +168,11 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   const more = models.length > shown.length ? ` and ${models.length - shown.length} more` : ''
   const offered = shown.length > 0 ? ` ${name} offers ${shown.join(', ')}${more}.` : ''
   const lines = [
-    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. Each holds for this agent's later messages until a new line replaces it.`,
+    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; brief holds for its own message only; ${
+      readOnlyByDefault(adapter)
+        ? 'tools holds for its own message only, a running steer or interrupt included'
+        : "tools holds for this agent's later messages too"
+    }.`,
     `model: <pattern>    passed to ${adapter.bin} as its model.${offered}`,
   ]
   if (hasNames(named))

@@ -443,6 +443,14 @@ test('help and description say codex steers mid-run and takes interrupt:', () =>
   )
 })
 
+test('the help says how long each line holds, for pi and for codex, with no line contradicting another', () => {
+  expect(helpOf(pi, [])).toContain(
+    "model and thinking hold for this agent's later messages until a new line replaces them; brief holds for its own message only; tools holds for its own message only, a running steer or interrupt included.",
+  )
+  expect(helpOf(codex, [])).toContain("tools holds for this agent's later messages too.")
+  expect(helpOf(pi, [])).not.toContain('Each holds for')
+})
+
 test("pi's help and description say a message with no tools line is read-only, and write holds for its message", () => {
   expect(helpOf(pi, [])).toContain('no line: read-only, as tools: read. A tools line holds for its own message only, never a later one:')
   expect(helpOf(pi, [])).not.toContain('It carries over')

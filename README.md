@@ -45,7 +45,7 @@ Use a fleet:codex agent with tools: read to summarize this project's README.md i
 | Run | Codex | pi |
 | --- | --- | --- |
 | No tools line | Writable, as below; a tools line carries over to follow-ups | Read-only, as below; a tools line holds for its own message only |
-| Read-only: `tools: read`, or Claude Code's plan mode | Runs commands in a sandbox that blocks file changes | Has only read, grep, find and ls |
+| Read-only: `tools: read`, or Claude Code's plan mode | Runs commands in a sandbox that blocks file changes | fleet's gate lets it run only read, grep, find and ls |
 | Writable: `tools: write` | Edits inside the project folder, in Codex's sandbox. Asks you in a Claude Code dialog before it does more; in bypass or don't-ask mode, denies it without a dialog | Edits files and runs commands as you, and never asks |
 
 - Your prompts and the files a worker reads go to that worker's model provider.

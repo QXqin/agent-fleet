@@ -5,7 +5,11 @@ Each release is a `chore: release <version>` commit; from 0.13.1 each also has a
 ## Unreleased
 
 - In Claude Code's bypass mode a Codex worker keeps to its sandbox: the relay denies every request past it, a commit included, where it approved them before. Bypass mode lets Claude's own tools run unasked; it no longer lets another model's harness out of its sandbox.
-- Each pi message is read-only unless it says `tools: write` itself: the line holds for that message only, is never stored, and is ignored in plan mode. A Codex tools line still carries over. The help, the agent descriptions and the guide skill say so.
+- Each pi message is read-only unless it says `tools: write` itself. pi now starts with all its tools under fleet's gate, a pi extension that lets a tool other than read, grep, find and ls run only while the newest message opened with a write marker fleet made under a key for that run. The first prompt, a steer, an interrupt and each of several messages delivered together are judged by their own tools line; a batch by the strictest. A run whose gate does not load does not run. The line is never stored and is ignored in plan mode. A Codex tools line still carries over.
+- A resume's permission mode applies to its steps at once and reaches the agent's record only once the spawn is accepted: a denied or failed resume leaves the agent as it was. A turn that starts before its spawn returns leaves no seed for a later empty turn.
+- The relay's notices, such as a Windows job it could not make or processes it could not end, close the answer of a failed run too.
+- The Windows job helper checks that its parent is the relay before it opens it, and joins it to the job only when the relay asks; the relay no longer takes RELAY_POWERSHELL, and the helper runs without -ExecutionPolicy Bypass.
+- The agent types are registered by the same PATH rules as `/fleet:models` uses: on Windows by PATHEXT, quoted entries too.
 - The plugin's skill is `fleet:guide`, not `fleet:delegate`, so a skill of the person's own named `delegate` keeps that name. The skill and the agent descriptions ask for a fleet agent only when the person names fleet, and no longer suggest one for a second opinion or parallel work.
 - A resumed agent's first step takes the resume's permission mode, even when it starts before the spawn hook returns.
 - Option lines are read when the prompt ends its lines with CRLF.

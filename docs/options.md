@@ -2,7 +2,7 @@
 
 ## Option lines
 
-Ask in plain language: "Have codex review src/api". With no option lines a Codex worker can do everything its harness allows: read and edit files and run commands in its sandbox. A pi message with no tools line is read-only. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups, except a pi tools line, which holds for its own message only; `tools: read` makes a run read-only and `tools: write` makes one pi message writable.
+Ask in plain language, naming fleet: "Have fleet:codex review src/api". With no option lines a Codex worker can do everything its harness allows: read and edit files and run commands in its sandbox. A pi message with no tools line is read-only. Optional lines at the top of the prompt set options, and carry over to that agent's follow-ups, except a pi tools line, which holds for its own message only; `tools: read` makes a run read-only and `tools: write` makes one pi message writable.
 
 | Line | Effect |
 | --- | --- |
