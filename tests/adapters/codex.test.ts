@@ -329,7 +329,7 @@ test('only read-only sets a codex mode; otherwise the permission mode decides ho
   expect(codexMode({}, 'default')).toEqual({ agentMode: 'workspace-write', policy: 'ask' })
   expect(codexMode({}, 'acceptEdits')).toEqual({ agentMode: 'workspace-write', policy: 'ask' })
   expect(codexMode({}, 'auto')).toEqual({ agentMode: 'workspace-write', policy: 'ask' })
-  expect(codexMode({}, 'bypassPermissions')).toEqual({ agentMode: 'workspace-write', policy: 'allow' })
+  expect(codexMode({}, 'bypassPermissions')).toEqual({ agentMode: 'workspace-write', policy: 'deny' })
   expect(codexMode({}, 'dontAsk')).toEqual({ agentMode: 'workspace-write', policy: 'deny' })
   expect(codexMode({}, 'plan')).toEqual({ agentMode: 'read-only', policy: 'deny' })
   expect(codexMode({ tools: 'read' }, 'bypassPermissions')).toEqual({ agentMode: 'read-only', policy: 'deny' })
@@ -366,7 +366,7 @@ test('a read-only run whose MCP listing fails is refused, with no spawn', async 
   expect(result.answer).toContain('cannot run read-only here')
 })
 
-test('a bypass-mode run lists no MCP servers, sets no CODEX_CONFIG, and approves what codex asks', async ($, on) => {
+test('a bypass-mode run lists no MCP servers, sets no CODEX_CONFIG, and has the relay deny what codex asks', async ($, on) => {
   const spawns: Spawn[] = []
   const listed: string[][] = []
   arrange(on, spawns, undefined, { mode: 'bypassPermissions', listed })
@@ -374,7 +374,24 @@ test('a bypass-mode run lists no MCP servers, sets no CODEX_CONFIG, and approves
   await runTurn($)
   expect(listed).toEqual([])
   expect(spawns[0]?.env?.CODEX_CONFIG).toBeUndefined()
-  expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'allow' })
+  expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'deny' })
+})
+
+test('in bypass mode a request past the sandbox, a git commit included, is denied with no dialog and named', async ($, on) => {
+  const asked: string[] = []
+  const writes: Write[] = []
+  const events = [
+    ...CAPTURED.slice(0, 3),
+    DENIED_BY_POLICY('p-1', WRITE_OUTSIDE),
+    DENIED_BY_POLICY('p-2', 'git commit -m done'),
+    ...CAPTURED.slice(10),
+  ]
+  arrange(on, [], { stdout: lines(events) }, { mode: 'bypassPermissions', asked, writes })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const { result } = await runTurn($)
+  expect(asked).toEqual([])
+  expect(writes.filter((w) => w.path.endsWith('/inbox/codex-a1.jsonl') && w.text.includes('answer'))).toEqual([])
+  expect(result.answer).toContain(`codex was denied permission to:\n- run \`${WRITE_OUTSIDE}\`\n- run \`git commit -m done\``)
 })
 
 test("codex's permission question reaches the person, and their choice goes to the inbox", async ($, on) => {
@@ -721,7 +738,7 @@ test('codexAutoProfile sets the codex mode in auto mode only, never in a read-on
   expect(codexMode({}, 'acceptEdits', 'workspace-auto')).toEqual({ agentMode: 'workspace-write', policy: 'ask' })
   expect(codexMode({ tools: 'read' }, 'auto', 'workspace-auto')).toEqual({ agentMode: 'read-only', policy: 'deny' })
   expect(codexMode({}, 'plan', 'workspace-auto')).toEqual({ agentMode: 'read-only', policy: 'deny' })
-  expect(codexMode({}, 'bypassPermissions', 'workspace-auto')).toEqual({ agentMode: 'workspace-write', policy: 'allow' })
+  expect(codexMode({}, 'bypassPermissions', 'workspace-auto')).toEqual({ agentMode: 'workspace-write', policy: 'deny' })
   expect(codexMode({}, 'dontAsk', 'workspace-auto')).toEqual({ agentMode: 'workspace-write', policy: 'deny' })
 })
 

@@ -20,9 +20,11 @@ const THINKING = [
 export const everyEffort: [Exclude<ModelReasoningEffort, (typeof THINKING)[number]>] extends [never] ? true : never = true
 
 // Read-only is the one mode fleet defends. Otherwise codex works in its workspace sandbox and asks before
-// going past it, as codex exec did; the question reaches the person, except in bypass (approved) and
-// dontAsk (denied). Never codex-acp's own default, auto review: its reviewer approved a network
-// escalation itself, and nobody was asked (reproduced).
+// going past it, as codex exec did; the question reaches the person, except in bypass and dontAsk, where
+// the relay denies it without asking. Bypass is the person's leave for Claude's own tools: it never lets
+// another model's harness out of its sandbox, so codex keeps the project folder and nothing past it.
+// Never codex-acp's own default, auto review: its reviewer approved a network escalation itself, and
+// nobody was asked (reproduced).
 export const CODEX: AcpSpec = {
   name: 'codex',
   // Replaced by the installed codex-acp at each run.
@@ -32,7 +34,7 @@ export const CODEX: AcpSpec = {
   steer: 'steering',
   modes: {
     readOnly: { agentMode: 'read-only', policy: 'deny' },
-    bypassPermissions: { agentMode: 'workspace-write', policy: 'allow' },
+    bypassPermissions: { agentMode: 'workspace-write', policy: 'deny' },
     dontAsk: { agentMode: 'workspace-write', policy: 'deny' },
     default: { agentMode: 'workspace-write', policy: 'ask' },
   },
