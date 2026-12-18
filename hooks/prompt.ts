@@ -21,6 +21,9 @@ const VALUE = {
 type PromptKey = keyof typeof VALUE
 const NEUTRAL_LINE = /^(model|tools|thinking|brief):[ \t]*(.*?)[ \t]*$/
 const ALIAS_LINE = /^([A-Za-z]+)-([A-Za-z]+):[ \t]*(.*?)[ \t]*$/
+// An absolute path: from the root, or from a Windows drive (C:/briefs/a.md, C:\briefs\a.md).
+const ABSOLUTE = /^(\/|[A-Za-z]:[\\/])/
+export const isAbsolutePath = (path: string) => ABSOLUTE.test(path)
 const HELP_LINE = /^([A-Za-z]+)-help[ \t]*$/i
 
 export type PromptSpec = {
@@ -126,7 +129,7 @@ export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {
         return bad(`${label} must be one of ${toolModes(adapter).join(', ')}; got ${JSON.stringify(value)}.`)
       asked.tools ??= value
     } else if (key === 'brief') {
-      if (!value.startsWith('/')) return bad(`${label} must be an absolute path, starting with /.`)
+      if (!isAbsolutePath(value)) return bad(`${label} must be an absolute path, starting with / or, on Windows, a drive such as C:/.`)
       asked.brief ??= value
     } else {
       asked.model ??= value

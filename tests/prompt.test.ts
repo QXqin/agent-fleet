@@ -2,7 +2,7 @@ import { expect, mock, type TestBody, test } from 'claude-code/testing'
 
 import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
-import { BRIEF_BYTES, descriptionOf, GUIDE_SKILL, helpOf, nearestModels, promptOf } from '../hooks/prompt'
+import { BRIEF_BYTES, descriptionOf, GUIDE_SKILL, helpOf, isAbsolutePath, nearestModels, promptOf } from '../hooks/prompt'
 import { unwrapped } from '../hooks/register'
 import {
   agentStore,
@@ -518,11 +518,21 @@ test('a brief line is parsed as an absolute path, and refused when relative or h
   })
   expect(promptOf('codex-brief: /b.md\ngo', codex).brief).toBe('/b.md')
   expect(promptOf('brief: briefs/shared.md\ngo', codex).error).toBe(
-    'Invalid codex prompt line "brief: briefs/shared.md": brief must be an absolute path, starting with /.',
+    'Invalid codex prompt line "brief: briefs/shared.md": brief must be an absolute path, starting with / or, on Windows, a drive such as C:/.',
   )
   expect(promptOf('brief: /my briefs/a.md\ngo', codex).error).toContain('expected one absolute path with no spaces.')
 })
 
+test('a brief line takes a Windows drive path, with either slash, and refuses a drive-relative one', () => {
+  expect(promptOf('brief: C:/briefs/shared.md\ngo', codex).brief).toBe('C:/briefs/shared.md')
+  expect(promptOf('brief: d:\\briefs\\shared.md\ngo', codex).brief).toBe('d:\\briefs\\shared.md')
+  expect(promptOf('brief: C:briefs.md\ngo', codex).error).toContain('must be an absolute path')
+  expect(isAbsolutePath('/briefs/a.md')).toBe(true)
+  expect(isAbsolutePath('C:/a.md')).toBe(true)
+  expect(isAbsolutePath('C:\\a.md')).toBe(true)
+  expect(isAbsolutePath('briefs/a.md')).toBe(false)
+  expect(isAbsolutePath('C:a.md')).toBe(false)
+})
 
 test("a brief file's text goes before the message's task, for that message only", async ($, on) => {
   const spawns: Spawn[] = []
