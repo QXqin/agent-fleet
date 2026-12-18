@@ -30,9 +30,10 @@ export function notedPrompt(
   readOnly: boolean,
   onlyClaudeMd = false,
   projectConfigOff = false,
+  scoped = false,
 ): string {
   if (!newSession || task === '' || task.startsWith('/')) return task
-  const parts = [adapter.workerNote?.(readOnly, projectConfigOff), onlyClaudeMd ? CLAUDE_MD_POINTER : undefined].filter(Boolean)
+  const parts = [adapter.workerNote?.(readOnly, projectConfigOff, scoped), onlyClaudeMd ? CLAUDE_MD_POINTER : undefined].filter(Boolean)
   return parts.length > 0 ? `${parts.join(' ')}${WORKER_NOTE_BREAK}${task}` : task
 }
 
@@ -456,7 +457,8 @@ async function begin(
   const present = async (file: string) =>
     (await $.fs.stat(chosen.folder ? `${chosen.folder}/${file}` : file).catch(() => undefined)) !== undefined
   const onlyClaudeMd = newSession && (await present('CLAUDE.md')) && !(await present('AGENTS.md'))
-  const prompt = notedPrompt(adapter, task, newSession, chosen.tools === 'read', onlyClaudeMd, projectConfigOff)
+  const scoped = chosen.folder !== undefined || places.writable.length > 0
+  const prompt = notedPrompt(adapter, task, newSession, chosen.tools === 'read', onlyClaudeMd, projectConfigOff, scoped)
   const ready = await relayReady(w, $, adapter, w.latest.has(adapter.name))
   if (typeof ready === 'string') return ready
   // Only this run's answer may answer a later step that runs nothing: an aborted run leaves none.

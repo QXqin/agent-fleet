@@ -50,6 +50,7 @@ test('the help says how long folder and writable lines hold, and that pi has no 
   const help = helpOf(codex, [])
   expect(help).toContain('folder holds for all of them; brief and writable hold for their own message only')
   expect(help).toContain('its .git kept read-only; one line per folder, for this message only')
+  expect(help).toContain('With a folder or writable line fleet refuses every git request, git add and git commit included')
   expect(helpOf(pi, [])).toContain('writable:           ignored: pi has no sandbox')
 })
 

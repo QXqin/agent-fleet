@@ -86,8 +86,9 @@ export type Adapter = {
     writable?: readonly string[] // a harness with writableFolders: more folders this run may write, checked
   }): ProcessSpawnRequest
   // Put before the first prompt of an agent's harness session: how to behave in this harness's sandbox.
-  // projectConfigOff: the run's project config is kept from loading (projectConfig).
-  workerNote?(readOnly: boolean, projectConfigOff: boolean): string
+  // projectConfigOff: the run's project config is kept from loading (projectConfig). scoped: the run has a
+  // folder or writable line, so fleet refuses its git requests.
+  workerNote?(readOnly: boolean, projectConfigOff: boolean, scoped?: boolean): string
   // Whether its sandbox takes more writable folders (a writable line), each with its .git kept read-only; a
   // harness without it ignores the line.
   readonly writableFolders?: true

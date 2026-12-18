@@ -743,20 +743,52 @@ test('a plain git add is allowed once without a dialog, and shown as a step of i
   expect(result.answer).toBe('REDIRECTED\n\n— answered by codex, gpt-6.1-sol')
 })
 
-test('with a folder line a git add is not allowed unasked: it reaches the dialog, so committing stays with the person', async ($, on) => {
+for (const mode of ['default', 'acceptEdits', 'auto'] as const)
+  for (const [line, command] of [
+    ['folder: /work/wt', 'git add sum.py'],
+    ['writable: /work/evidence', '"C:\\pwsh.exe" -Command "git commit -m x"'],
+  ] as const)
+    test(`in ${mode} mode a run with a ${line.split(':')[0]} line refuses \`${command}\` without a dialog, and says who commits`, async ($, on) => {
+      const writes: Write[] = []
+      const asked: string[] = []
+      arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', command), ...CAPTURED.slice(10)]) }, { writes, asked, mode })
+      await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${line}\ngo` })
+      const { chunks, result } = await runTurn($)
+      expect(asked).toEqual([])
+      const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
+      expect(inbox).toContain(JSON.stringify({ answer: 'g-1', optionId: 'abort' }))
+      expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title?.startsWith('Allowed without asking'))).toBe(false)
+      expect(result.answer).toContain(`codex was denied permission to:\n- run \`${command}\``)
+      expect(result.answer).toContain("fleet refused codex's git request without asking you")
+      expect(result.answer).toContain("Read the worker's diff and commit it yourself.")
+    })
+
+test('a run with a folder line asks the person about a request that is not git, as before', async ($, on) => {
   const asked: string[] = []
   arrange(
     on,
     [],
-    { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', 'git add sum.py'), ...CAPTURED.slice(10)]) },
+    { stdout: lines([...CAPTURED.slice(0, 3), askFor('a-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]) },
     { asked, answer: 'No' },
   )
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
-  const { chunks, result } = await runTurn($)
-  expect(asked[0]).toBe('codex wants to run `git add sum.py`. Allow it?')
-  expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title?.startsWith('Allowed without asking'))).toBe(false)
-  expect(result.answer).toContain('codex was denied permission to:\n- run `git add sum.py`')
+  await runTurn($)
+  expect(asked[0]).toBe(`codex wants to run \`${WRITE_OUTSIDE}\`. Allow it?`)
 })
+
+test(
+  'an auto-mode run with a folder line leaves its permission profile aside, so fleet sees and refuses its git requests',
+  { options: { codexAutoProfile: 'workspace-auto' } },
+  async ($, on) => {
+    const spawns: Spawn[] = []
+    arrange(on, spawns, undefined, { mode: 'auto' })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
+    await runTurn($)
+    // The default mode's: the workspace sandbox, and every request past it to fleet.
+    expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'ask' })
+    expect(spawns[0]?.input).toContain('Do not run git add, git commit or any other git write')
+  },
+)
 
 test('a git push still reaches the dialog', async ($, on) => {
   const writes: Write[] = []

@@ -3,6 +3,7 @@ import type { Choice } from '../types'
 import type { Norm } from './acp/norm'
 import type { Mark } from './acp/steps'
 import type { Adapter, Ask, Mode } from './adapter'
+import { touchesGit } from './adapters/git-writes'
 import { closeChildren, route } from './children'
 import { type Gate, goProof, randomHex, readyProof, writeMarker } from './gate'
 import { privateFolder, sweep } from './private'
@@ -10,7 +11,7 @@ import { shortModelOf, stepOf } from './progress'
 import { nearestModels } from './prompt'
 import { type Activity, countModelCall, finish, noActivity, type Totals } from './report'
 import type { Inbox } from './steer'
-import { allowUnasked, answerAsk, closeInbox, requestOf, undeliveredSteers } from './steer'
+import { allowUnasked, answerAsk, closeInbox, refuseUnasked, requestOf, undeliveredSteers } from './steer'
 import type { World } from './world'
 import { StepWriter } from './writer'
 
@@ -106,6 +107,7 @@ type RunState = {
   compacted: boolean // a /compact prompt that compacted and said nothing has the compaction as its answer
   readonly asks: Ask[]
   readonly allowed: Ask[] // allowed by the adapter without asking, answer not yet written
+  readonly refused: Ask[] // refused by fleet without asking (a git request in a scoped run), answer not yet written
   readonly unanswered: Map<string, string> // asked and not yet answered, by ask id: a run that ends first was denied them
   readonly denied: string[]
   readonly open: Set<string> // calls announced and not yet reported done
@@ -115,13 +117,18 @@ type RunState = {
   readonly did: Activity
   readonly calls: Map<string, { readonly kind: string; readonly paths: readonly string[] }> // open calls, for their end
 }
+// Said once in the answer of a scoped run whose git request fleet refused.
+const GIT_STAYS = (name: string) =>
+  `fleet refused ${name}'s git request without asking you: a run with a folder: or writable: line leaves git's records read-only, so its changes stay uncommitted. Read the worker's diff and commit it yourself.`
+
 type Context = {
   readonly w: World
   readonly agentId: string
   readonly adapter: Adapter
   readonly type: string
   readonly inbox?: Inbox
-  // A run given a folder or writable folders: no question is allowed unasked, a git add or commit included.
+  // A run given a folder or writable folders: no question is allowed unasked, and every git request, or one
+  // that names a .git folder, is refused unasked, whatever the permission mode.
   readonly scoped?: boolean
 }
 
@@ -168,6 +175,12 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       return closeOpen(s, 'interrupted')
     case 'ask': {
       const { ask } = event
+      if (c.scoped && touchesGit(ask)) {
+        s.refused.push(ask)
+        s.denied.push(requestOf(ask))
+        s.notices.push(GIT_STAYS(c.adapter.name))
+        return []
+      }
       if (c.inbox && !c.scoped && ask.options.some((o) => o.kind === 'allow_once') && c.adapter.allowsUnasked?.(ask)) {
         s.allowed.push(ask)
         // A step of its own, so the person sees what fleet allowed for them.
@@ -340,6 +353,7 @@ export async function* run(
     compacted: false,
     asks: [],
     allowed: [],
+    refused: [],
     unanswered: new Map(),
     denied: [],
     open: new Set(),
@@ -449,6 +463,7 @@ export async function* run(
       }
       // Asked without waiting: Esc, the time limit and an interrupt still reach the harness meanwhile.
       while (s.allowed.length > 0 && inbox !== undefined) await allowUnasked($, inbox, s.allowed.shift() as Ask)
+      while (s.refused.length > 0 && inbox !== undefined) await refuseUnasked($, inbox, s.refused.shift() as Ask)
       while (s.asks.length > 0) {
         const ask = s.asks.shift() as Ask
         void answerAsk($, w.inboxes, agentId, inbox, ask, adapter.name, (allowed) => {

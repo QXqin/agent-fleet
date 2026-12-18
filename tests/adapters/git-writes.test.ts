@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import { codex } from '../../hooks/adapters/codex'
-import { plainGitWrite } from '../../hooks/adapters/git-writes'
+import { plainGitWrite, touchesGit } from '../../hooks/adapters/git-writes'
 
 // Quoted operators are allowed: inside quotes without $, `, \ or ! the shell passes them as text.
 const ALLOWED = [
@@ -66,4 +66,22 @@ test('codex allows a question without asking only when it names a plain git writ
   expect(codex.allowsUnasked({ ...ask, command: 'git add sum.py' })).toBe(true)
   expect(codex.allowsUnasked({ ...ask, command: 'git push' })).toBe(false)
   expect(codex.allowsUnasked({ ...ask, title: 'git add sum.py' })).toBe(false)
+})
+
+test('a request that runs git or names a .git folder, however wrapped, touches git; others do not', () => {
+  for (const command of [
+    'git add a.txt',
+    'git -c safe.directory=* commit -m x',
+    '"C:\\pwsh.exe" -Command "git commit -m x"',
+    'cd sub && git push',
+    '/usr/bin/git reset --hard',
+    'C:\\Git\\cmd\\git.exe add .',
+    "Set-Content -LiteralPath .git -Value 'x'",
+    'echo x > C:/repo/.git/HEAD',
+    'rm -rf repo/.git',
+  ])
+    expect([command, touchesGit({ command, title: command })]).toEqual([command, true])
+  expect(touchesGit({ title: 'Write C:/repo/.git/config' })).toBe(true)
+  for (const command of ['npm test', 'echo digit', 'cat .gitignore', 'ls legit/', 'cargo build --git-fetch-with-cli', 'mkdir .github'])
+    expect([command, touchesGit({ command, title: command })]).toEqual([command, false])
 })

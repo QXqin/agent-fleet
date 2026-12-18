@@ -204,7 +204,7 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   )
   lines.push(
     adapter.writableFolders
-      ? `writable: <path>    an absolute path, with no spaces, to one more folder ${name} may write, its .git kept read-only; one line per folder, for this message only, and ignored when the message is read-only. Committing stays with you.`
+      ? `writable: <path>    an absolute path, with no spaces, to one more folder ${name} may write, its .git kept read-only; one line per folder, for this message only, and ignored when the message is read-only. With a folder or writable line fleet refuses every git request, git add and git commit included: committing stays with you.`
       : `writable:           ignored: ${name} has no sandbox, so with tools: write it can already write wherever your account can.`,
   )
   const tier = adapter.tiers?.default

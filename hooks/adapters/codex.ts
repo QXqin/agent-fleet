@@ -93,6 +93,13 @@ export const CODEX_WORKER_NOTE = [
   'When the task asks for commits, commit your own work in the folder you were given, and stay inside it.',
   REPORT_BLOCKS,
 ].join(' ')
+// A run with a folder or writable line: fleet refuses every git request, so the worker leaves committing alone.
+export const CODEX_SCOPED_NOTE = [
+  'When the sandbox blocks a command you need, such as a package cache or a network call, request approval and retry.',
+  'Do not stop, and do not work around it by writing elsewhere.',
+  'Do not run git add, git commit or any other git write, and do not touch .git: leave your changes uncommitted, and the person who sent the task reads the diff and commits it.',
+  REPORT_BLOCKS,
+].join(' ')
 // A read-only run's requests are denied, so it reports what it could not do instead of asking.
 export const CODEX_READ_ONLY_NOTE = [
   'This run is read-only: do not edit files.',
@@ -185,7 +192,10 @@ export const codex = {
   // Its writable roots (ACP additionalDirectories), each with its top-level .git, a worktree's gitdir
   // included, kept read-only by Codex's sandbox.
   writableFolders: true,
-  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable }) => {
+  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile: profile, writable }) => {
+    // A run with a folder or writable line sends every request past its sandbox to fleet, which refuses
+    // each git request: in auto mode too, where a permission profile's own approver could allow a commit.
+    const autoProfile = choice.folder !== undefined || (writable?.length ?? 0) > 0 ? undefined : profile
     const readOnly = codexMode(choice, mode, autoProfile).agentMode === 'read-only'
     // Fail closed: without the guard, MCP servers would run outside the read-only sandbox.
     if (readOnly && guard === undefined) throw new Error('codex cannot prove read-only without its MCP guard')
@@ -210,8 +220,11 @@ export const codex = {
       ...(readOnly || !writable?.length ? {} : { writable }),
     })
   },
-  workerNote: (readOnly, projectConfigOff) =>
-    [readOnly ? CODEX_READ_ONLY_NOTE : CODEX_WORKER_NOTE, ...(projectConfigOff ? [CODEX_PROJECT_CONFIG_OFF_NOTE] : [])].join(' '),
+  workerNote: (readOnly, projectConfigOff, scoped) =>
+    [
+      readOnly ? CODEX_READ_ONLY_NOTE : scoped ? CODEX_SCOPED_NOTE : CODEX_WORKER_NOTE,
+      ...(projectConfigOff ? [CODEX_PROJECT_CONFIG_OFF_NOTE] : []),
+    ].join(' '),
   // Its sandbox keeps .git read-only, so a worker committing its own work would ask twice per commit.
   allowsUnasked: (ask) => ask.command !== undefined && plainGitWrite(ask.command),
   events: () => relayEvents(),

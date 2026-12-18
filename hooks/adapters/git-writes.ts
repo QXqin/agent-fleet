@@ -21,6 +21,14 @@ function wordsOf(command: string): string[] | undefined {
   return words
 }
 
+// Any request that runs git or names a .git folder, however it is wrapped (a shell such as pwsh -Command
+// "git add x" included): what a run with a folder or writable line refuses without asking.
+const RUNS_GIT = /(?:^|[\s;&|('"`\\/])git(?:\.exe)?(?=[\s'"`)]|$)/i
+const NAMES_DOT_GIT = /(?:^|[\s'"`\\/=])\.git(?=[\\/\s'"`]|$)/i
+export function touchesGit(request: { command?: string; title: string }): boolean {
+  return [request.command ?? '', request.title].some((text) => RUNS_GIT.test(text) || NAMES_DOT_GIT.test(text))
+}
+
 // Exactly one `git add ...` or `git commit ...`, nothing before the subcommand, and never an amend
 // (git takes any unambiguous prefix of --amend, so every word starting --am counts).
 export function plainGitWrite(command: string): boolean {

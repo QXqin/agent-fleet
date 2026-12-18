@@ -193,6 +193,12 @@ export async function answerAsk(
 }
 
 // A question the adapter allows without asking: its allow-once option, straight to the inbox.
+// Refuses a question without asking the person: its deny option, else none.
+export async function refuseUnasked($: Pick<EngineInterface, 'fs'>, inbox: Inbox, ask: Ask): Promise<void> {
+  const deny = ask.options.find((o) => o.kind === 'reject_once') ?? ask.options.find((o) => o.kind === 'reject_always')
+  await writeAnswer($, inbox, ask, deny?.optionId ?? null)
+}
+
 export async function allowUnasked($: Pick<EngineInterface, 'fs'>, inbox: Inbox, ask: Ask): Promise<void> {
   await writeAnswer($, inbox, ask, ask.options.find((o) => o.kind === 'allow_once')?.optionId ?? null)
 }
