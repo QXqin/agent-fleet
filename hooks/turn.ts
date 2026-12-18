@@ -100,8 +100,9 @@ async function foundAbove(
   folder: string,
   harmless: readonly string[],
   skip?: string,
+  base?: string, // the folder to start in; none: the session's
 ): Promise<string | 'unchecked' | undefined> {
-  let prefix = ''
+  let prefix = base ? `${base.replace(/[\\/]+$/, '')}/` : ''
   for (let depth = 0; depth < 64; depth += 1) {
     const found = await $.fs.stat(`${prefix}${folder}`, { resolve: true }).catch(() => undefined)
     const hit = found !== undefined && skip !== undefined && found.realPath === skip ? undefined : found
@@ -270,6 +271,99 @@ async function briefOf($: Engine, adapter: Adapter, path: string): Promise<{ tex
   return { text: text.trim() }
 }
 
+// How many folders a writable line's folder may hold, all looked through for a nested .git, before
+// fleet refuses to vouch for it; and how deep it looks.
+const WRITABLE_SCAN = { folders: 2000, depth: 4 }
+
+const isGit = (name: string) => name.toLowerCase() === '.git'
+
+// A folder or writable line's folder, checked: an existing folder, absolute on this platform's terms,
+// neither a .git folder nor inside one. Its real path, links followed, or why it cannot be used.
+async function folderOf($: Engine, adapter: Adapter, line: string, path: string): Promise<{ path: string } | { error: string }> {
+  const bad = (why: string) => ({ error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: ${why}` })
+  if (isDrivePath(path) && (await $.session.info().catch(() => undefined))?.platform !== 'windows')
+    return bad('a drive path such as C:/ is absolute only on Windows; give a path from /.')
+  const found = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
+  if (found === undefined) return bad('no folder is there. Create it first, or give the path of one that exists.')
+  if (found.kind !== 'dir') return bad('it is not a folder. Give the path of a folder.')
+  const real = found.realPath ?? path
+  if ([...path.split(/[\\/]/), ...real.split(/[\\/]/)].some(isGit))
+    return bad(
+      "it is a .git folder or inside one, which stays read-only: git's records change only when you commit. Give the working folder instead.",
+    )
+  return { path: real }
+}
+
+// A git repository below a writable folder, whose .git the harness's sandbox would not keep read-only:
+// it protects only the .git at the top of each writable folder. The first found, 'too many' past the
+// limit, or none.
+async function nestedGitOf($: Engine, root: string): Promise<string | 'too many' | undefined> {
+  let level = [root]
+  let seen = 0
+  for (let depth = 1; depth <= WRITABLE_SCAN.depth && level.length > 0; depth += 1) {
+    const next: string[] = []
+    for (const dir of level) {
+      const entries = await $.fs.list(dir).catch(() => [])
+      for (const entry of entries) {
+        if (isGit(entry.name) && depth > 1) return `${dir}/${entry.name}`
+        if (entry.kind !== 'dir' || isGit(entry.name)) continue
+        seen += 1
+        if (seen > WRITABLE_SCAN.folders) return 'too many'
+        next.push(`${dir}/${entry.name}`)
+      }
+    }
+    level = next
+  }
+  return undefined
+}
+
+// Where the agent works and what else this message may write, checked; or why not. The folder is set by the
+// agent's first message and kept; writable folders are this message's own, and only a harness whose sandbox
+// takes them, on a run that may write, gets them; the notes say why a writable line did nothing.
+async function placesOf(
+  $: Engine,
+  adapter: Adapter,
+  asked: { folder?: string; writable?: string[] },
+  held: string | undefined,
+  newSession: boolean,
+  readOnly: boolean,
+): Promise<{ folder?: string; writable: string[]; notes: string[] } | { error: string }> {
+  const line = `folder: ${asked.folder ?? held ?? ''}`
+  if (asked.folder !== undefined && !newSession && asked.folder !== held)
+    return {
+      error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: an agent's folder is set by its first message, and this agent ${
+        held ? `works in ${held}` : "works in this session's folder"
+      }. Start a new agent with this folder line.`,
+    }
+  const wanted = asked.folder ?? held
+  const folder = wanted === undefined ? undefined : await folderOf($, adapter, `folder: ${wanted}`, wanted)
+  if (folder && 'error' in folder) return folder
+  const notes: string[] = []
+  const lines = asked.writable ?? []
+  if (lines.length > 0 && !adapter.writableFolders)
+    notes.push(
+      `${adapter.name} has no sandbox, so the writable lines changed nothing: with tools: write it can already write wherever your account can.`,
+    )
+  else if (lines.length > 0 && readOnly) notes.push('This message ran read-only, so its writable lines were ignored: it wrote nowhere.')
+  const writable: string[] = []
+  if (adapter.writableFolders && !readOnly)
+    for (const path of lines) {
+      const checked = await folderOf($, adapter, `writable: ${path}`, path)
+      if ('error' in checked) return checked
+      const nested = await nestedGitOf($, checked.path)
+      if (nested !== undefined)
+        return {
+          error: `Invalid ${adapter.name} prompt line ${JSON.stringify(`writable: ${path}`)}: ${
+            nested === 'too many'
+              ? `it holds more than ${WRITABLE_SCAN.folders} folders, too many for fleet to check that no git repository lies inside it. Name a smaller folder.`
+              : `it holds a git repository at ${nested}, whose .git the sandbox would not keep read-only. Name a folder inside that repository, or one that holds none.`
+          }`,
+        }
+      writable.push(checked.path)
+    }
+  return { ...(folder ? { folder: folder.path } : {}), writable, notes }
+}
+
 // Everything before the run: a refusal, answered at once by turnStep; otherwise the run as a job.
 async function begin(
   w: World,
@@ -309,6 +403,15 @@ async function begin(
   // The prompt's own thinking line wins over a named combination's.
   const thinking = asked.thinking ?? resolved?.thinking
 
+  // Where the agent works, and what else this message may write.
+  const readOnlyRun =
+    mode === 'plan' ||
+    (adapter.toolsPerMessage !== undefined
+      ? messagesTools(adapter, turn.parts ?? [turn.prompt]) === readOnlyTools(adapter)
+      : (asked.tools ?? held?.tools) === readOnlyTools(adapter))
+  const places = await placesOf($, adapter, asked, held?.folder, record.session === undefined, readOnlyRun)
+  if ('error' in places) return `${places.error}\n\n${helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))}`
+
   // A harness whose tools line holds for one message keeps none: not this message's, and not one an
   // earlier release stored.
   const perMessage = adapter.toolsPerMessage !== undefined
@@ -319,8 +422,10 @@ async function begin(
     ...(model ? { model } : {}),
     ...(asked.tools && !perMessage ? { tools: asked.tools } : {}),
     ...(thinking ? { thinking } : {}),
+    ...(places.folder ? { folder: places.folder } : {}),
   }
-  const changed = merged.model !== held?.model || merged.tools !== held?.tools || merged.thinking !== held?.thinking
+  const changed =
+    merged.model !== held?.model || merged.tools !== held?.tools || merged.thinking !== held?.thinking || merged.folder !== held?.folder
   if (changed) await updateRecord(w, $, agentId, { choice: merged })
 
   // An agent with no record runs read-only (adapterOf): its refusals say so, not that the person chose it.
@@ -339,7 +444,8 @@ async function begin(
   const ownHome = project?.own ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined
   const own = ownHome ? (await $.fs.stat(`${ownHome}/${project?.folder}`, { resolve: true }).catch(() => undefined))?.realPath : undefined
   // A folder that could not be checked counts as found.
-  const projectConfigOff = project !== undefined && (await foundAbove($, project.folder, project.harmless, own)) !== undefined
+  const projectConfigOff =
+    project !== undefined && (await foundAbove($, project.folder, project.harmless, own, chosen.folder)) !== undefined
   const listed = chosen.tools === 'read' ? await readOnlyGuard($, adapter) : undefined
   if (typeof listed === 'string') {
     const refused = `${adapter.name} cannot run read-only here: ${listed}. ${anyway}`
@@ -347,7 +453,8 @@ async function begin(
   }
   const guard = project && projectConfigOff ? { ...listed, ...project.env($.plugin.root) } : listed
   const newSession = record.session === undefined
-  const present = async (file: string) => (await $.fs.stat(file).catch(() => undefined)) !== undefined
+  const present = async (file: string) =>
+    (await $.fs.stat(chosen.folder ? `${chosen.folder}/${file}` : file).catch(() => undefined)) !== undefined
   const onlyClaudeMd = newSession && (await present('CLAUDE.md')) && !(await present('AGENTS.md'))
   const prompt = notedPrompt(adapter, task, newSession, chosen.tools === 'read', onlyClaudeMd, projectConfigOff)
   const ready = await relayReady(w, $, adapter, w.latest.has(adapter.name))
@@ -373,7 +480,8 @@ async function begin(
       mode,
       installed: ready.installed,
       guard,
-      notice: record.rebuilt ? anyway : undefined,
+      writable: places.writable,
+      notice: [...places.notes, ...(record.rebuilt ? [anyway] : [])].join('\n\n') || undefined,
       signal: abort.signal,
     }),
   }
@@ -401,7 +509,8 @@ type Drive = {
   mode: Mode
   installed: string | undefined
   guard: Readonly<Record<string, string>> | undefined
-  notice: string | undefined // why fleet chose read-only when the person did not, said after the answer
+  writable: readonly string[] // more folders this message may write, checked
+  notice: string | undefined // why fleet chose read-only when the person did not, or ignored a line, said after the answer
   signal: AbortSignal
 }
 
@@ -409,6 +518,8 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
   const { adapter, e, turn, agentId, record, chosen, mode, installed, guard, signal } = d
   let prompt = d.prompt
   let choice = chosen
+  // The message's writable folders are its own: an interrupt's run, another message's, has none.
+  let writable = d.writable
   let block = 0
   let result: RunResult
   const models = chosen.model ? await cachedModels($, adapter) : []
@@ -434,6 +545,7 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
       notices,
       block,
       guard,
+      writable,
       // Saved the moment the harness issues it: a reload mid-run must not lose the session.
       save: async (id) => {
         if (id !== session) await updateRecord(w, $, agentId, { session: id })
@@ -443,6 +555,7 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
     if (signal.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
     prompt = result.next
     block = result.block
+    writable = []
     // An interrupt's run is its messages' own: a harness whose tools line holds for one message gets what
     // those messages allow, never the run it replaced; plan mode stays read-only.
     if (adapter.toolsPerMessage !== undefined)

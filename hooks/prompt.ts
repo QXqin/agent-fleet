@@ -11,15 +11,19 @@ import type { NamedModels } from './model-file'
 import { retiredIds } from './retired'
 
 // A model never starts with '-': passed as its own argument, it would read as a flag.
-// A brief is a path with no whitespace: it is not quoted.
+// A brief, folder or writable value is a path with no whitespace: it is not quoted.
 const VALUE = {
   model: /^[A-Za-z0-9_.:/*~@+][A-Za-z0-9_.:/*~@+-]*$/,
   tools: /^[A-Za-z0-9_*+,:.-]+$/,
   thinking: /^\S+$/,
   brief: /^\S+$/,
+  folder: /^\S+$/,
+  writable: /^\S+$/,
 }
 type PromptKey = keyof typeof VALUE
-const NEUTRAL_LINE = /^(model|tools|thinking|brief):[ \t]*(.*?)[ \t]*$/
+const PATH_KEYS = ['brief', 'folder', 'writable']
+const KEYS = 'model, tools, thinking, brief, folder and writable'
+const NEUTRAL_LINE = /^(model|tools|thinking|brief|folder|writable):[ \t]*(.*?)[ \t]*$/
 const ALIAS_LINE = /^([A-Za-z]+)-([A-Za-z]+):[ \t]*(.*?)[ \t]*$/
 // An absolute path: from the root, or from a Windows drive (C:/briefs/a.md, C:\briefs\a.md). A drive
 // path is absolute only on Windows; briefOf in turn.ts, which knows the platform, refuses it elsewhere.
@@ -34,6 +38,8 @@ export type PromptSpec = {
   tools?: string
   thinking?: string
   brief?: string // an absolute path whose text goes before this message's prompt; never kept for follow-ups
+  folder?: string // an absolute path: the folder the harness works in, kept for follow-ups
+  writable?: string[] // absolute paths the harness may also write, for this message only; one per line
   help?: boolean
   error?: string
 }
@@ -117,11 +123,11 @@ export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {
     const label = neutral ? key : `${adapter.name}-${key}`
     const bad = (why: string) => ({ prompt: text, error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: ${why}` })
     if (!(key in VALUE))
-      return bad(
-        `unknown key; known keys are model, tools, thinking and brief (or ${adapter.name}-model, ${adapter.name}-tools, ${adapter.name}-thinking and ${adapter.name}-brief).`,
-      )
+      return bad(`unknown key; known keys are ${KEYS} (or the same with ${adapter.name}- before them, such as ${adapter.name}-model).`)
     if (!VALUE[key as PromptKey].test(value))
-      return bad(key === 'brief' ? 'expected one absolute path with no spaces.' : 'expected one whitespace-free value.')
+      return bad(PATH_KEYS.includes(key) ? 'expected one absolute path with no spaces.' : 'expected one whitespace-free value.')
+    if (PATH_KEYS.includes(key) && !isAbsolutePath(value))
+      return bad(`${label} must be an absolute path, starting with / or, on Windows, a drive such as C:/.`)
     if (key === 'thinking') {
       if (adapter.thinking.length === 0) return bad(`${label} is not supported: ${adapter.name} takes no thinking level.`)
       if (!adapter.thinking.includes(value))
@@ -132,8 +138,12 @@ export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {
         return bad(`${label} must be one of ${toolModes(adapter).join(', ')}; got ${JSON.stringify(value)}.`)
       asked.tools ??= value
     } else if (key === 'brief') {
-      if (!isAbsolutePath(value)) return bad(`${label} must be an absolute path, starting with / or, on Windows, a drive such as C:/.`)
       asked.brief ??= value
+    } else if (key === 'folder') {
+      asked.folder ??= value
+    } else if (key === 'writable') {
+      // One folder per line, each line adding one.
+      asked.writable = [...(asked.writable ?? []), value]
     } else {
       asked.model ??= value
     }
@@ -168,7 +178,7 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   const more = models.length > shown.length ? ` and ${models.length - shown.length} more` : ''
   const offered = shown.length > 0 ? ` ${name} offers ${shown.join(', ')}${more}.` : ''
   const lines = [
-    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; brief holds for its own message only; ${
+    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; folder holds for all of them; brief and writable hold for their own message only; ${
       readOnlyByDefault(adapter)
         ? 'tools holds for its own message only, a running steer or interrupt included, from the moment the message reaches the worker: one without tools: write stops every tool call that has not started'
         : "tools holds for this agent's later messages too"
@@ -188,6 +198,14 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   else lines.push(`thinking:           refused: ${name} takes no thinking level.`)
   lines.push(
     `brief: <path>       an absolute path, with no spaces, to a text file of at most ${BRIEF_BYTES} bytes, put before this message's task; it does not carry over to follow-ups.`,
+  )
+  lines.push(
+    `folder: <path>      an absolute path, with no spaces, to the folder ${name} works in, in place of this session's; set on the agent's first message, kept for its follow-ups, and not changed later. Not inside a .git folder.`,
+  )
+  lines.push(
+    adapter.writableFolders
+      ? `writable: <path>    an absolute path, with no spaces, to one more folder ${name} may write, its .git kept read-only; one line per folder, for this message only, and ignored when the message is read-only. Committing stays with you.`
+      : `writable:           ignored: ${name} has no sandbox, so with tools: write it can already write wherever your account can.`,
   )
   const tier = adapter.tiers?.default
   const fileDefault = named?.default ? `the model file's default, ${named.default}, then ` : ''

@@ -5,7 +5,7 @@ import { WORKER_NOTE_BREAK } from '../../hooks/turn'
 import { AGENT, agentStore, inboxOf, isInbox, PIN_FILE, PIN_PATH, ROOT, runTurn, STEP, taskOf } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
-type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string> }
+type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string>; cwd?: string }
 type Write = { path: string; text: string }
 
 const SID = '01a16ecb-98d2-7c23-94a0-695ac4248d9c'
@@ -165,7 +165,7 @@ function arrange(
     return { result: { questions: e.questions, answers: { [question]: o.answer ?? 'Allow once' } } }
   })
   on('process.spawn', async function* (_, e) {
-    spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+    spawns.push({ argv: [...e.argv], input: e.input, env: e.env, ...(e.cwd ? { cwd: e.cwd } : {}) })
     if (o.pause) {
       yield { stream: 'stdout' as const, text: o.pause.first }
       await o.pause.until
@@ -634,6 +634,15 @@ test("a read-only run with no project .codex folder runs the person's codex, whi
   expect(spawns[0]?.input).toBe(`${CODEX_READ_ONLY_NOTE}${WORKER_NOTE_BREAK}look`)
 })
 
+test("a read-only run looks for a project .codex from its folder line's folder, not the session's", async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns, undefined, { codexAt: ['/work/wt/.codex'] })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ntools: read\nlook' })
+  await runTurn($)
+  expect(spawns[0]?.cwd).toBe('/work/wt')
+  expect(spawns[0]?.env?.CODEX_PATH).toBe(`${ROOT}/relay/codex-untrusted.mjs`)
+})
+
 test("the person's own ~/.codex does not void read-only", async ($, on) => {
   const spawns: Spawn[] = []
   // A session inside the home folder: walking up reaches ~/.codex, which resolves to the person's own.
@@ -732,6 +741,21 @@ test('a plain git add is allowed once without a dialog, and shown as a step of i
   expect(asked).toEqual([])
   expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title === 'Allowed without asking: run `git add sum.py`')).toBe(true)
   expect(result.answer).toBe('REDIRECTED\n\n— answered by codex, gpt-6.1-sol')
+})
+
+test('with a folder line a git add is not allowed unasked: it reaches the dialog, so committing stays with the person', async ($, on) => {
+  const asked: string[] = []
+  arrange(
+    on,
+    [],
+    { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', 'git add sum.py'), ...CAPTURED.slice(10)]) },
+    { asked, answer: 'No' },
+  )
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
+  const { chunks, result } = await runTurn($)
+  expect(asked[0]).toBe('codex wants to run `git add sum.py`. Allow it?')
+  expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title?.startsWith('Allowed without asking'))).toBe(false)
+  expect(result.answer).toContain('codex was denied permission to:\n- run `git add sum.py`')
 })
 
 test('a git push still reaches the dialog', async ($, on) => {

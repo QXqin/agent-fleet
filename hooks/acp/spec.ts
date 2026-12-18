@@ -20,6 +20,7 @@ function relayEnv(c: {
   agentMode?: string
   policy: Policy
   config?: Record<string, string>
+  writable?: readonly string[]
 }) {
   return {
     RELAY_POLICY: c.policy,
@@ -28,6 +29,7 @@ function relayEnv(c: {
     ...(c.model ? { RELAY_MODEL: c.model } : {}),
     ...(c.agentMode ? { RELAY_AGENT_MODE: c.agentMode } : {}),
     ...(c.config && Object.keys(c.config).length > 0 ? { RELAY_CONFIG: JSON.stringify(c.config) } : {}),
+    ...(c.writable && c.writable.length > 0 ? { RELAY_ADD_DIRS: JSON.stringify(c.writable) } : {}),
   }
 }
 
@@ -65,6 +67,7 @@ export type AcpRun = {
   readonly command?: readonly string[]
   readonly env?: Readonly<Record<string, string>>
   readonly config?: Readonly<Record<string, string>>
+  readonly writable?: readonly string[] // more folders the session may write (RELAY_ADD_DIRS)
 }
 
 export function acpMode(spec: AcpSpec, readOnly: boolean, mode: Mode): AcpMode {
@@ -81,7 +84,16 @@ export function acpStart(spec: AcpSpec, run: AcpRun): ProcessSpawnRequest {
   return {
     argv: relayArgv(run.root, run.command ?? spec.command),
     env: {
-      ...relayEnv({ inbox: run.inbox, steer: spec.steer, session: run.session, model: run.model, agentMode, policy, config }),
+      ...relayEnv({
+        inbox: run.inbox,
+        steer: spec.steer,
+        session: run.session,
+        model: run.model,
+        agentMode,
+        policy,
+        config,
+        writable: run.writable,
+      }),
       ...(spec.env ?? {}),
       ...(run.env ?? {}),
     },

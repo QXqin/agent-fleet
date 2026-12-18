@@ -84,6 +84,7 @@ export type RunInput = {
   models?: readonly string[] // the harness's offered models, for a refused model's nearest
   did?: Activity // the turn's record of what the worker did, shared by the runs an interrupt restarts
   notices?: string[] // the turn's notices, shared the same way: a restart keeps the run's before it
+  writable?: readonly string[] // more folders this run may write, checked (begin in turn.ts); choice.folder is where it works
   save(session: string): Promise<void>
 }
 
@@ -114,7 +115,15 @@ type RunState = {
   readonly did: Activity
   readonly calls: Map<string, { readonly kind: string; readonly paths: readonly string[] }> // open calls, for their end
 }
-type Context = { readonly w: World; readonly agentId: string; readonly adapter: Adapter; readonly type: string; readonly inbox?: Inbox }
+type Context = {
+  readonly w: World
+  readonly agentId: string
+  readonly adapter: Adapter
+  readonly type: string
+  readonly inbox?: Inbox
+  // A run given a folder or writable folders: no question is allowed unasked, a git add or commit included.
+  readonly scoped?: boolean
+}
 
 const usageOf = (s: RunState, adapter: Adapter): TurnUsage => ({
   model: s.answeredBy || adapter.name,
@@ -159,7 +168,7 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       return closeOpen(s, 'interrupted')
     case 'ask': {
       const { ask } = event
-      if (c.inbox && ask.options.some((o) => o.kind === 'allow_once') && c.adapter.allowsUnasked?.(ask)) {
+      if (c.inbox && !c.scoped && ask.options.some((o) => o.kind === 'allow_once') && c.adapter.allowsUnasked?.(ask)) {
         s.allowed.push(ask)
         // A step of its own, so the person sees what fleet allowed for them.
         const id = `allowed-${ask.id}`
@@ -246,7 +255,23 @@ export async function* run(
   w: World,
   adapter: Adapter,
   $: Pick<EngineInterface, 'process' | 'clock' | 'plugin' | 'fs' | 'ui' | 'env' | 'session'>,
-  { agentId, choice, prompt, signal, inbox, session, block = 0, guard, mode, installed, models = [], save, did, notices }: RunInput,
+  {
+    agentId,
+    choice,
+    prompt,
+    signal,
+    inbox,
+    session,
+    block = 0,
+    guard,
+    mode,
+    installed,
+    models = [],
+    save,
+    did,
+    notices,
+    writable,
+  }: RunInput,
 ): AsyncGenerator<TurnStepChunk | Mark, RunResult> {
   // The agent list's row for this agent draws these words (the AgentRow hook in register.ts); an empty row
   // leaves the engine's own.
@@ -291,6 +316,7 @@ export async function* run(
       mode,
       installed,
       autoProfile: w.autoProfile,
+      ...(writable?.length ? { writable } : {}),
     })
     if (gate && choice.tools === 'write') started = { ...started, input: `${await writeMarker(gate)}\n${started.input ?? ''}` }
   } catch (error) {
@@ -300,7 +326,9 @@ export async function* run(
   // A tool server the harness starts reads which agent it serves, and on which model.
   const agentName = w.records.get(agentId)?.name
   const told = { ...(agentName ? { FLEET_AGENT_NAME: agentName } : {}), ...(choice.model ? { FLEET_AGENT_MODEL: choice.model } : {}) }
-  const request = Object.keys(told).length > 0 ? { ...started, env: { ...started.env, ...told } } : started
+  const withTold = Object.keys(told).length > 0 ? { ...started, env: { ...started.env, ...told } } : started
+  // The harness works in the agent's folder, when its first message named one; else in the session's.
+  const request = choice.folder ? { ...withTold, cwd: choice.folder } : withTold
   const s: RunState = {
     writer: new StepWriter(block),
     answeredBy: '',
@@ -321,7 +349,15 @@ export async function* run(
     did: did ?? noActivity(),
     calls: new Map(),
   }
-  const c: Context = { w, agentId, adapter, type: `${$.plugin.name}:${adapter.name}`, ...(inbox ? { inbox } : {}) }
+  const scoped = choice.folder !== undefined || (writable?.length ?? 0) > 0
+  const c: Context = {
+    w,
+    agentId,
+    adapter,
+    type: `${$.plugin.name}:${adapter.name}`,
+    ...(inbox ? { inbox } : {}),
+    ...(scoped ? { scoped } : {}),
+  }
   const parse = adapter.events(session)
   const takeLine = (line: string) => parse(line).flatMap((event) => take(s, c, event))
   const flushRow = () => {

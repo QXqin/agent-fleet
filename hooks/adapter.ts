@@ -83,10 +83,14 @@ export type Adapter = {
     installed?: string
     autoProfile?: string // the codexAutoProfile setting, validated; undefined when empty
     gate?: string // a harness with toolsPerMessage: the file holding this run's gate key (hooks/gate.ts)
+    writable?: readonly string[] // a harness with writableFolders: more folders this run may write, checked
   }): ProcessSpawnRequest
   // Put before the first prompt of an agent's harness session: how to behave in this harness's sandbox.
   // projectConfigOff: the run's project config is kept from loading (projectConfig).
   workerNote?(readOnly: boolean, projectConfigOff: boolean): string
+  // Whether its sandbox takes more writable folders (a writable line), each with its .git kept read-only; a
+  // harness without it ignores the line.
+  readonly writableFolders?: true
   // A permission question fleet allows once itself, without asking the person; without it every question is asked.
   allowsUnasked?(ask: Ask): boolean
   // A parser per run: message boundaries can depend on earlier lines, and session is what the run asked to resume.
@@ -95,7 +99,7 @@ export type Adapter = {
   failure?(exit: ProcessSpawnResult, stderr: string): { message: string; sessionLost?: boolean } | undefined
 }
 
-export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'toolsPerMessage'>
+export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'toolsPerMessage' | 'writableFolders'>
 
 export const toolModes = (adapter: Pick<Adapter, 'tools'>): string[] => Object.keys(adapter.tools)
 // The read-only mode, which plan mode forces.

@@ -182,7 +182,10 @@ export const codex = {
       }
     },
   },
-  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile }) => {
+  // Its writable roots (ACP additionalDirectories), each with its top-level .git, a worktree's gitdir
+  // included, kept read-only by Codex's sandbox.
+  writableFolders: true,
+  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable }) => {
     const readOnly = codexMode(choice, mode, autoProfile).agentMode === 'read-only'
     // Fail closed: without the guard, MCP servers would run outside the read-only sandbox.
     if (readOnly && guard === undefined) throw new Error('codex cannot prove read-only without its MCP guard')
@@ -203,6 +206,8 @@ export const codex = {
       thinking: choice.thinking,
       command: ['node', installed],
       ...(env ? { env } : {}),
+      // A read-only run writes nowhere: begin drops the lines, and this keeps it so.
+      ...(readOnly || !writable?.length ? {} : { writable }),
     })
   },
   workerNote: (readOnly, projectConfigOff) =>

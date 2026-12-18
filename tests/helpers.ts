@@ -22,7 +22,7 @@ export const STUB = {
 } as const
 // The person's task in a relay input, without the worker note a new session's first prompt opens with.
 export const taskOf = (input: string | undefined) => input?.split(WORKER_NOTE_BREAK).at(-1)
-export type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string> }
+export type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string>; cwd?: string }
 export type Write = { path: string; text: string }
 export const AGENT: AgentInfo = {
   id: 'a1',
@@ -56,7 +56,9 @@ export const pinRead = (on: TestOn) =>
     if (key !== undefined) return { value: gateLoaded.get(on) === false ? `${key}\n` : `ready ${await readyProof(key)}\n` }
     return e.path.endsWith(PIN_PATH) ? { value: PIN_FILE } : (otherReads.get(on)?.(e.path) ?? next(e))
   })
-type Stat = (path: string) => { value: { kind: 'file' | 'dir'; size: number; mtimeMs: number; isLink: boolean } } | undefined
+type Stat = (
+  path: string,
+) => { value: { kind: 'file' | 'dir'; size: number; mtimeMs: number; isLink: boolean; realPath?: string } } | undefined
 const otherStats = new WeakMap<object, Stat>()
 // A test's own stats, beside the ones bottom() answers; a path it gives no answer for goes to the next hook.
 export const onStat = (on: TestOn, stat: Stat) => void otherStats.set(on, stat)
@@ -194,7 +196,7 @@ export function arrange(
   const store = bottom(on, writes, ENV, version)
   on('session.messages', () => ({ value: rows }))
   on('process.spawn', async function* (_, e) {
-    spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+    spawns.push({ argv: [...e.argv], input: e.input, env: e.env, ...(e.cwd ? { cwd: e.cwd } : {}) })
     yield* pieces
     return { value: { code, signal: null } }
   })
