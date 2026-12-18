@@ -4,9 +4,10 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFile
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { untrusted } from '../codex-untrusted.mjs'
 
-const filter = new URL('../codex-untrusted.mjs', import.meta.url).pathname
+const filter = fileURLToPath(new URL('../codex-untrusted.mjs', import.meta.url))
 const UNTRUSTED = { trust_level: 'untrusted' }
 
 test('a thread that codex-acp opens with its folder trusted is opened with that folder and each one above it untrusted', () => {

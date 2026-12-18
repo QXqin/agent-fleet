@@ -2,8 +2,9 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-const server = new URL('../step.mts', import.meta.url).pathname
+const server = fileURLToPath(new URL('../step.mts', import.meta.url))
 
 const answers = (...requests) => {
   const run = spawnSync('node', [server], {

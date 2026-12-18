@@ -8,7 +8,10 @@ type TestDollar = Parameters<TestBody>[0]
 type TestOn = Parameters<TestBody>[1]
 
 export const STEP = { turnId: 't1', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' }
-export const ROOT = new URL('..', (import.meta as ImportMeta & { url: string }).url).pathname.replace(/\/$/, '')
+// The plugin folder as the engine names it: a file URL's path, without the slash before a Windows drive.
+export const ROOT = new URL('..', (import.meta as ImportMeta & { url: string }).url).pathname
+  .replace(/\/$/, '')
+  .replace(/^\/([A-Za-z]:)/, '$1')
 export const STUB = {
   name: 'stub',
   bin: 'stub',
