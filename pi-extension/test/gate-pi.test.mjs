@@ -5,7 +5,7 @@
 // the key, the handshake and the inbox, as hooks/run.ts and hooks/steer.ts do. Skipped where pi is not on PATH.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -55,13 +55,26 @@ function streamOf(res, { text = '', tools = [] }) {
 }
 
 // Runs pi once under the gate. answers: one async function per model request, given the response, in order.
-// prompt: the task (marked when write). during(run): what the test does while pi runs.
-async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], during = async () => {}, go = true, waitMs = 20_000 }) {
+// prompt: the task (marked when write). during(run): what the test does while pi runs. go: write the go
+// proof, or 'broken' to put a folder where the key file was, which no read can take as a go. session: keep
+// pi's session file, to read back.
+async function runPi({
+  answers,
+  prompt,
+  write = false,
+  order = [GATE, PROBE],
+  during = async () => {},
+  go = true,
+  waitMs = 20_000,
+  session = false,
+}) {
   let requests = 0
+  // Every model request's body, as the provider would get it.
+  const bodies = []
   const server = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
-    void body
+    bodies.push(body)
     const answer = answers[requests] ?? (async (r) => streamOf(r, { text: 'done' }))
     requests += 1
     await answer(res)
@@ -84,7 +97,9 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
     PROBE_NEST_GO: join(dir, 'nest-go'),
     FLEET_PI_GATE_WAIT_MS: String(waitMs),
   }
-  const args = ['-p', '--mode', 'json', '--agent-dir', join(dir, 'agent'), '--no-session', '-ne', '-ns', '-np', '--no-mcp']
+  const sessions = join(dir, 'sessions')
+  const args = ['-p', '--mode', 'json', '--agent-dir', join(dir, 'agent'), '-ne', '-ns', '-np', '--no-mcp']
+  args.push(...(session ? ['--session-dir', sessions] : ['--no-session']))
   for (const path of order) args.push('-e', path)
   args.push('--model', 'fleettest/probe')
   const pi = spawn(WINDOWS ? 'pi.cmd' : 'pi', args, { cwd: dir, env, shell: WINDOWS, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
@@ -110,7 +125,11 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
   const handshake = (async () => {
     await Promise.race([first, exited])
     proofAtFirstLine = readFileSync(file, 'utf8').trim()
-    if (go && proofAtFirstLine === `ready ${await readyProof(key)}`) writeFileSync(file, `${await goProof(key)}\n`)
+    if (proofAtFirstLine !== `ready ${await readyProof(key)}`) return
+    if (go === 'broken') {
+      rmSync(file)
+      mkdirSync(file)
+    } else if (go) writeFileSync(file, `${await goProof(key)}\n`)
   })()
   const steer = async (text) => {
     const line = text.startsWith('write:') ? `${await writeMarker({ key })}\n${text.slice(6)}` : text
@@ -131,7 +150,13 @@ async function runPi({ answers, prompt, write = false, order = [GATE, PROBE], du
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line))
-  return { code, stdout, stderr, events, proofAtFirstLine, key, requests }
+  const stored = session
+    ? readdirSync(sessions, { recursive: true })
+        .filter((name) => String(name).endsWith('.jsonl'))
+        .map((name) => readFileSync(join(sessions, String(name)), 'utf8'))
+        .join('\n')
+    : ''
+  return { code, stdout, stderr, events, proofAtFirstLine, key, requests, bodies, stored }
 }
 
 // The model's answer to the first request, held until the test has steered: it then plans the given tools.
@@ -227,4 +252,46 @@ test('the handshake in a real pi: ready at its first line, and with no go no mod
   assert.equal(r.proofAtFirstLine, `ready ${await readyProof(r.key)}`)
   assert.equal(r.requests, 0, 'the model was asked before the go')
   assert.ok(!r.events.some((e) => e.ran), JSON.stringify(r.events))
+})
+
+test('a key file no read can take as a go: the prompt is dropped, no model request, no tool runs', piOnly, async () => {
+  const r = await runPi({
+    prompt: 'write it',
+    write: true,
+    go: 'broken',
+    waitMs: 1500,
+    answers: [async (res) => streamOf(res, { tools: ['probe_write'] })],
+  })
+  assert.equal(r.proofAtFirstLine, `ready ${await readyProof(r.key)}`)
+  assert.equal(r.requests, 0, 'the model was asked with no go')
+  assert.ok(!r.events.some((e) => e.ran), JSON.stringify(r.events))
+  assert.match(r.stderr, /fleet gate: the task did not start/)
+})
+
+test('the marker opens writing but never reaches the model, the provider or the session file', piOnly, async () => {
+  let steered
+  const signal = new Promise((resolve) => {
+    steered = resolve
+  })
+  const r = await runPi({
+    write: true,
+    session: true,
+    prompt: 'write the first file',
+    answers: [heldUntil(signal, ['probe_write']), async (res) => streamOf(res, { tools: ['probe_write'] })],
+    during: async ({ steer, logged, ended }) => {
+      await until(() => logged().includes('"user"'), 'started the prompt', ended)
+      await steer('write:and the second one')
+      await sleep(300)
+      steered()
+    },
+  })
+  assert.equal(r.code, 0, r.stderr)
+  assert.equal(r.events.filter((e) => e.ran === 'probe_write').length, 2, JSON.stringify(r.events))
+  assert.ok(r.bodies.length >= 2, `${r.bodies.length} model requests`)
+  for (const body of r.bodies) assert.ok(!body.includes('fleet-gate: write'), body)
+  const last = r.bodies.at(-1)
+  assert.ok(last.includes('write the first file') && last.includes('and the second one'), last)
+  assert.ok(r.stored.includes('write the first file') && r.stored.includes('and the second one'), r.stored)
+  assert.ok(!r.stored.includes('fleet-gate: write'), r.stored)
+  assert.ok(!r.stdout.includes('fleet-gate: write'), 'pi printed the marker')
 })

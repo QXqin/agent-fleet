@@ -4,7 +4,7 @@
 // fleet's own code (hooks/gate.ts), so the two sides are checked against each other. The gate in a real pi
 // run, with a real model loop, is in gate-pi.test.mjs.
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -229,4 +229,80 @@ test('assistant, tool-result and custom messages change nothing', async () => {
   g.user('look only')
   for (const role of ['assistant', 'toolResult', 'custom']) g.said(role)
   assert.ok(!g.allowed('write'))
+})
+
+test('the prompt reaches pi without its marker: checked by the input handler, judged when it starts', async () => {
+  const g = load()
+  await g.start()
+  const marker = await writeMarker(g)
+  assert.deepEqual(await g.emit('input', { type: 'input', text: `${marker}\ncreate a.txt`, source: 'interactive' }), {
+    action: 'transform',
+    text: 'create a.txt',
+  })
+  g.user('create a.txt')
+  g.request()
+  assert.ok(g.allowed('write'))
+  // A marker that is not this run's is taken off too, and opens nothing.
+  const forged = await writeMarker({ key: randomHex(32) })
+  assert.deepEqual(await g.emit('input', { type: 'input', text: `${forged}\nmore`, source: 'interactive' }), {
+    action: 'transform',
+    text: 'more',
+  })
+  g.user('more')
+  g.request()
+  assert.ok(!g.allowed('write'))
+  // A prompt with no marker, and the gate's own steers, pass as they are.
+  assert.equal(await g.emit('input', { type: 'input', text: 'fleet-gate: write is how fleet marks it', source: 'extension' }), undefined)
+})
+
+test('a steer is queued without its marker, and a model request never carries one', async () => {
+  const g = load()
+  await g.start()
+  g.user('look first')
+  g.request()
+  await g.steer(`${await writeMarker(g)}\nnow fix it`)
+  assert.deepEqual(g.sent, [{ text: 'now fix it', options: { deliverAs: 'steer' } }])
+  g.user('now fix it')
+  assert.ok(g.allowed('write'), 'the steer still opened writing')
+  // An older session's messages, which still carry markers, are cleaned in each request; nothing else changes.
+  const marker = await writeMarker(g)
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: `${marker}\nold task` }] },
+    { role: 'user', content: `${marker}\nolder task` },
+    { role: 'assistant', content: [{ type: 'text', text: `${marker}\nquoted` }] },
+    { role: 'user', content: [{ type: 'text', text: `about the line ${marker}` }] },
+  ]
+  const result = await g.emit('context', { type: 'context', messages })
+  assert.deepEqual(result.messages, [
+    { role: 'user', content: [{ type: 'text', text: 'old task' }] },
+    { role: 'user', content: 'older task' },
+    messages[2],
+    messages[3],
+  ])
+  assert.equal(await g.emit('context', { type: 'context', messages: [{ role: 'user', content: 'plain' }] }), undefined)
+})
+
+test('a failure while the prompt waits for the go is no go: the prompt is dropped and every tool stays refused', async () => {
+  process.env.FLEET_PI_GATE_WAIT_MS = '300'
+  let g
+  try {
+    g = load()
+  } finally {
+    delete process.env.FLEET_PI_GATE_WAIT_MS
+  }
+  // The key file turns into something that cannot be read as a file.
+  rmSync(g.file)
+  mkdirSync(g.file)
+  const said = []
+  const write = process.stderr.write
+  process.stderr.write = (text) => said.push(String(text)) > 0
+  let result
+  try {
+    result = await g.emit('input', { type: 'input', text: 'go', source: 'interactive' })
+  } finally {
+    process.stderr.write = write
+  }
+  assert.deepEqual(result, { action: 'handled' })
+  assert.match(said.join(''), /fleet gate: the task did not start/)
+  for (const tool of [...READERS, ...WRITERS]) assert.match(g.call(tool)?.reason ?? '', /has not yet confirmed/)
 })
