@@ -15,7 +15,7 @@
 //   RELAY_POLICY      how permission requests are answered: allow, deny (the default; each denial is printed
 //                     as a denied line) or ask (every request goes to the plugin)
 // Prints each ACP session update as received, and {"relay": ...} lines for its own events.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk/unstable'
@@ -25,17 +25,47 @@ type Answer = (optionId: string | null) => void
 
 const out = (event: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(event)}\n`)
 let agentPid: number | undefined
+// The agent and everything it started. Elsewhere the agent leads a process group of its own (it is
+// spawned detached), and the group gets SIGTERM. Windows has no process groups and a kill there runs no
+// handler: taskkill /T ends the tree, which it finds by parent ids, so it runs while the agent still
+// anchors it.
+const WINDOWS = process.platform === 'win32'
+const endTree = (pid: number | undefined) => {
+  if (pid === undefined) return
+  try {
+    if (WINDOWS) spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    else process.kill(-pid, 'SIGTERM')
+  } catch {
+    // Already gone.
+  }
+}
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as { code?: unknown }).code === 'EPERM'
+  }
+}
+// Run by its own node: polls the relay (argv[1]), and once it is gone ends the agent's tree (argv[2]); it
+// leaves with the agent. Plain JavaScript, as `node -e` runs it.
+const WATCHER = `
+const [relay, agent] = process.argv.slice(1).map(Number)
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
+setInterval(() => {
+  if (!alive(agent)) process.exit(0)
+  if (alive(relay)) return
+  require('node:child_process').spawnSync('taskkill', ['/PID', String(agent), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+  process.exit(0)
+}, 500)
+`
 // busy: a prompt of the main loop is running. spokeIdle: the agent wrote an answer while none was.
 let busy = false
 let spokeIdle = false
 const fail = (message: string): never => {
   out({ relay: 'error', message })
   process.stderr.write(`acp relay: ${message}\n`)
-  try {
-    if (agentPid !== undefined) process.kill(-agentPid, 'SIGTERM')
-  } catch {
-    // Already gone.
-  }
+  endTree(agentPid)
   process.exit(1)
 }
 // An agent's JSON-RPC error can say only "Internal error" and carry the cause in its data (codex-acp
@@ -132,20 +162,33 @@ const prompt = await new Promise<string>((resolve) => {
   process.stdin.on('end', () => resolve(text))
 })
 
-// Its own process group, so a stop also reaches what it started.
-const agent = spawn(bin as string, args, { stdio: ['pipe', 'pipe', 'inherit'], detached: true })
+// Its own process group, so a stop also reaches what it started; on Windows, a plain child whose tree
+// endTree ends.
+const agent = spawn(bin as string, args, { stdio: ['pipe', 'pipe', 'inherit'], detached: !WINDOWS, windowsHide: true })
 agentPid = agent.pid
 agent.on('error', (error) => fail(`could not start ${bin}: ${error.message}`))
+// On Windows the engine stops a run by killing the relay outright, and a Claude Code that is itself
+// killed leaves it behind: no handler runs either way. So a watcher outside the relay ends the agent's
+// tree once the relay is gone, and the relay ends it once the process that started it is gone.
+if (WINDOWS && agent.pid !== undefined) {
+  const watcher = spawn(process.execPath, ['-e', WATCHER, String(process.pid), String(agent.pid)], {
+    stdio: 'ignore',
+    detached: true,
+    windowsHide: true,
+  })
+  watcher.on('error', () => {})
+  watcher.unref()
+  const parent = process.ppid
+  setInterval(() => {
+    if (!alive(parent)) void stop(1)
+  }, 1000).unref()
+}
 // Set once a session exists. Cancelling ends the agent's running tool, which a kill does not: opencode
 // runs commands in their own process group, so a group kill left a `sleep` running.
 let cancel = async () => {}
 const stop = async (code: number) => {
   await Promise.race([cancel(), new Promise((resolve) => setTimeout(resolve, 2000))])
-  try {
-    if (agent.pid !== undefined) process.kill(-agent.pid, 'SIGTERM')
-  } catch {
-    // Already gone.
-  }
+  endTree(agent.pid)
   process.exit(code)
 }
 // The engine stops a run with SIGTERM: the agent must not outlive the relay.

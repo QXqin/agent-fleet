@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 
-const relay = new URL('../relay.mjs', import.meta.url).pathname
-const agent = new URL('./fake-agent.mjs', import.meta.url).pathname
+const relay = fileURLToPath(new URL('../relay.mjs', import.meta.url))
+const agent = fileURLToPath(new URL('./fake-agent.mjs', import.meta.url))
 
 test("an agent's error keeps the cause its data carries, not only 'Internal error'", () => {
   const run = spawnSync('node', [relay, '--', 'node', agent], { input: 'hi', encoding: 'utf8', timeout: 20_000 })
@@ -71,4 +72,69 @@ test('a symlink or .. that leads out of the working folder stays text, and at mo
     return path
   })
   assert.equal(said(`See ${many.join(' ')}`, dir).blocks.length, 1 + 4)
+})
+
+const alive = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+const until = async (done, ms = 10_000) => {
+  const end = Date.now() + ms
+  while (!done()) {
+    if (Date.now() > end) return false
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return true
+}
+// Starts the relay on a fake agent whose prompt never ends and whose own child lives on; resolves with the
+// pids once both are up. via: a node process that starts the relay as its child, standing in for Claude Code.
+async function hungRun({ via = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'relay-tree-'))
+  const pids = join(dir, 'pids')
+  const env = { ...process.env, FAKE_HANG: pids }
+  let starter
+  let relayPid
+  if (via) {
+    const relayPidFile = join(dir, 'relay')
+    const script = `const r = require('node:child_process').spawn(process.execPath, ${JSON.stringify([relay, '--', process.execPath, agent])}, { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }); r.stdin.end('hi'); require('node:fs').writeFileSync(${JSON.stringify(relayPidFile)}, String(r.pid)); setInterval(() => {}, 1000)`
+    starter = spawn(process.execPath, ['-e', script], { env, stdio: 'ignore', windowsHide: true })
+    assert.ok(await until(() => existsSync(relayPidFile) && readFileSync(relayPidFile, 'utf8') !== ''), 'the relay did not start')
+    relayPid = Number(readFileSync(relayPidFile, 'utf8'))
+  } else {
+    starter = spawn(process.execPath, [relay, '--', process.execPath, agent], {
+      env,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true,
+    })
+    starter.stdin.end('hi')
+    relayPid = starter.pid
+  }
+  assert.ok(await until(() => existsSync(pids) && readFileSync(pids, 'utf8').includes(' ')), 'the fake agent did not start its child')
+  const [agentPid, childPid] = readFileSync(pids, 'utf8').split(' ').map(Number)
+  return { starter, relayPid, agentPid, childPid }
+}
+
+const windowsOnly = { skip: process.platform === 'win32' ? false : 'Windows only: elsewhere the relay leads a process group' }
+
+test('on Windows, a relay killed outright takes the agent and what the agent started with it', windowsOnly, async () => {
+  const { relayPid, agentPid, childPid } = await hungRun()
+  assert.ok(alive(agentPid) && alive(childPid))
+  // As the engine stops a run on Windows: no handler of the relay's runs.
+  process.kill(relayPid)
+  assert.ok(await until(() => !alive(agentPid) && !alive(childPid)), `left running: ${[agentPid, childPid].filter(alive).join(', ')}`)
+})
+
+test('on Windows, a relay whose starter is killed ends the agent tree and exits', windowsOnly, async () => {
+  const { starter, relayPid, agentPid, childPid } = await hungRun({ via: true })
+  assert.ok(alive(relayPid) && alive(agentPid) && alive(childPid))
+  // As when Claude Code itself is killed.
+  starter.kill()
+  assert.ok(
+    await until(() => !alive(relayPid) && !alive(agentPid) && !alive(childPid)),
+    `left running: ${[relayPid, agentPid, childPid].filter(alive).join(', ')}`,
+  )
 })

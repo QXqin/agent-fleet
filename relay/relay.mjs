@@ -6,7 +6,7 @@ var __export = (target, all) => {
 };
 
 // relay/src/relay.mts
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 
@@ -10257,16 +10257,40 @@ var TerminalHandle = class _TerminalHandle {
 var out = (event) => process.stdout.write(`${JSON.stringify(event)}
 `);
 var agentPid;
+var WINDOWS = process.platform === "win32";
+var endTree = (pid) => {
+  if (pid === void 0) return;
+  try {
+    if (WINDOWS) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    else process.kill(-pid, "SIGTERM");
+  } catch {
+  }
+};
+var alive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error2) {
+    return error2.code === "EPERM";
+  }
+};
+var WATCHER = `
+const [relay, agent] = process.argv.slice(1).map(Number)
+const alive = (pid) => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
+setInterval(() => {
+  if (!alive(agent)) process.exit(0)
+  if (alive(relay)) return
+  require('node:child_process').spawnSync('taskkill', ['/PID', String(agent), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+  process.exit(0)
+}, 500)
+`;
 var busy = false;
 var spokeIdle = false;
 var fail = (message) => {
   out({ relay: "error", message });
   process.stderr.write(`acp relay: ${message}
 `);
-  try {
-    if (agentPid !== void 0) process.kill(-agentPid, "SIGTERM");
-  } catch {
-  }
+  endTree(agentPid);
   process.exit(1);
 };
 var reason = (error2) => {
@@ -10334,17 +10358,28 @@ var prompt = await new Promise((resolve) => {
   process.stdin.on("data", (chunk) => text += chunk);
   process.stdin.on("end", () => resolve(text));
 });
-var agent = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+var agent = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"], detached: !WINDOWS, windowsHide: true });
 agentPid = agent.pid;
 agent.on("error", (error2) => fail(`could not start ${bin}: ${error2.message}`));
+if (WINDOWS && agent.pid !== void 0) {
+  const watcher = spawn(process.execPath, ["-e", WATCHER, String(process.pid), String(agent.pid)], {
+    stdio: "ignore",
+    detached: true,
+    windowsHide: true
+  });
+  watcher.on("error", () => {
+  });
+  watcher.unref();
+  const parent = process.ppid;
+  setInterval(() => {
+    if (!alive(parent)) void stop(1);
+  }, 1e3).unref();
+}
 var cancel = async () => {
 };
 var stop = async (code) => {
   await Promise.race([cancel(), new Promise((resolve) => setTimeout(resolve, 2e3))]);
-  try {
-    if (agent.pid !== void 0) process.kill(-agent.pid, "SIGTERM");
-  } catch {
-  }
+  endTree(agent.pid);
   process.exit(code);
 };
 process.on("SIGTERM", () => void stop(0));
