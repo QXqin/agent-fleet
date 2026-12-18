@@ -197,8 +197,9 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
 
 const toolLines = (adapter: PromptAdapter) => Object.entries(adapter.tools).map(([mode, about]) => `  tools: ${mode.padEnd(8)} ${about}`)
 
-// The plugin's skill on briefing and checking a fleet agent: skills/delegate/SKILL.md.
-export const DELEGATE_SKILL = 'fleet:delegate'
+// The plugin's skill on briefing and checking a fleet agent: skills/guide/SKILL.md. Not named for
+// delegation in general, so it never stands in for a person's own skill of that name.
+export const GUIDE_SKILL = 'fleet:guide'
 
 // How to pick a model line, for every harness: the description is what the orchestrator chooses from.
 export const MODEL_RULE =
@@ -227,7 +228,7 @@ export function descriptionOf(adapter: HelpAdapter, models: readonly string[], g
     : ''
   const when =
     ' Use it for work that benefits from a different model family, or to run coding slices in parallel without spending your own model.'
-  const skill = `${MODEL_RULE} Load the \`${DELEGATE_SKILL}\` skill before starting the first fleet agent in a session.`
+  const skill = `${MODEL_RULE} Load the \`${GUIDE_SKILL}\` skill before starting the first fleet agent in a session.`
   const noLine = readOnlyByDefault(adapter)
     ? `no tools line runs it read-only; \`tools: ${toolModes(adapter).at(-1)}\` lets it edit and run commands`
     : 'no tools line runs it writable'

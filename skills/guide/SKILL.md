@@ -1,9 +1,9 @@
 ---
-name: delegate
-description: "This skill should be loaded before starting a fleet:codex agent, or any fleet agent. It covers how to brief the worker, set its option lines, pick a model, steer it, and check what it hands back."
+name: guide
+description: "Use only when the person names fleet, fleet:codex or fleet:pi, or right before starting a fleet:codex or fleet:pi agent: how to brief a fleet worker, set its option lines, pick its model, steer it and check what it hands back. Not for handing work to other agents or tools."
 ---
 
-# Delegating to a fleet agent
+# Running a fleet agent
 
 A fleet agent runs another coding harness, such as the Codex CLI or pi, as a Claude Code subagent.
 

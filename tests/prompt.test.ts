@@ -2,7 +2,7 @@ import { expect, mock, type TestBody, test } from 'claude-code/testing'
 
 import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
-import { BRIEF_BYTES, DELEGATE_SKILL, descriptionOf, helpOf, nearestModels, promptOf } from '../hooks/prompt'
+import { BRIEF_BYTES, descriptionOf, GUIDE_SKILL, helpOf, nearestModels, promptOf } from '../hooks/prompt'
 import { unwrapped } from '../hooks/register'
 import {
   agentStore,
@@ -406,11 +406,12 @@ test("pi's help and description say a run with no tools line is read-only and wr
   expect(descriptionOf(pi, [])).not.toContain('runs it writable')
 })
 
-test('the description says when to delegate and points to the delegate skill', () => {
+test('the description says when to use a fleet agent and points to the fleet guide skill', () => {
   const description = descriptionOf(codex, [])
   expect(description).toContain('a different model family')
-  expect(description).toContain(`Load the \`${DELEGATE_SKILL}\` skill before starting the first fleet agent`)
-  expect(DELEGATE_SKILL).toBe('fleet:delegate')
+  expect(description).toContain(`Load the \`${GUIDE_SKILL}\` skill before starting the first fleet agent`)
+  // Not `delegate`: a person's own skill of that name keeps it.
+  expect(GUIDE_SKILL).toBe('fleet:guide')
 })
 
 test('a model line starting with - is refused, so it can never be read as a flag', () => {
