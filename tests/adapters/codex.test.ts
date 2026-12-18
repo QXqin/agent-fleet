@@ -410,6 +410,38 @@ test("codex's permission question reaches the person, and their choice goes to t
   expect(asked.slice(1)).toEqual(['Yes', 'No'])
 })
 
+const NO_JOB = {
+  relay: 'notice',
+  message:
+    'fleet could not hold this run in a Windows job object (the job helper exited with 1), so a process the harness starts and leaves running may outlive the run.',
+}
+const NO_CLEANUP = {
+  relay: 'notice',
+  message: "fleet could not end this run's processes (taskkill exited 1); check for ones left running.",
+}
+
+test("the relay's notices end the answer when the run answers, and when it fails", async ($, on) => {
+  arrange(on, [], { stdout: lines([NO_JOB, ...CAPTURED.slice(0, 3), ...CAPTURED.slice(10)]) })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const answered = await runTurn($)
+  expect(answered.result.answer).toContain(NO_JOB.message)
+})
+
+test('a failed run keeps the job and cleanup notices beside its failure', async ($, on) => {
+  const failed = [
+    NO_JOB,
+    { relay: 'session', sessionId: 'codex-s1', cwd: '/work' },
+    { relay: 'error', message: "Internal error: You've hit your usage limit." },
+    NO_CLEANUP,
+  ]
+  arrange(on, [], { stdout: lines(failed), code: 1 })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const { result } = await runTurn($)
+  expect(result.answer).toContain("You've hit your usage limit")
+  expect(result.answer).toContain(NO_JOB.message)
+  expect(result.answer).toContain(NO_CLEANUP.message)
+})
+
 test('a dismissed or unanswered question is a deny', async ($, on) => {
   const spawns: Spawn[] = []
   const writes: Write[] = []

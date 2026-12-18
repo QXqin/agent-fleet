@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -100,12 +100,49 @@ const relayRun = (env) => {
   return { run, events, text }
 }
 
+const inboxFile = () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'relay-inbox-')), 'inbox.jsonl')
+  writeFileSync(file, '')
+  return file
+}
+
 test("with the deny policy, as in bypass mode, an agent's real permission request is refused by the relay and never asked", () => {
-  const { run, events, text } = relayRun({ FAKE_ASK: '1', RELAY_POLICY: 'deny', RELAY_INBOX: '' })
+  // With an inbox, as fleet runs it: the deny comes from the policy, not from having nowhere to ask.
+  const { run, events, text } = relayRun({ FAKE_ASK: '1', RELAY_POLICY: 'deny', RELAY_INBOX: inboxFile() })
   assert.equal(run.status, 0)
   assert.deepEqual(JSON.parse(text), { outcome: 'selected', optionId: 'no' })
   assert.ok(events.some((e) => e.relay === 'denied' && e.command === 'printf x > /outside/f'))
   assert.ok(!events.some((e) => e.relay === 'ask'))
+})
+
+test('with the ask policy and an inbox, the same request is asked, and the answer written to the inbox is the outcome', async () => {
+  const inbox = inboxFile()
+  const child = spawn(process.execPath, [relay, '--', process.execPath, agent], {
+    env: { ...process.env, FAKE_ASK: '1', RELAY_POLICY: 'ask', RELAY_INBOX: inbox },
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+  })
+  child.stdin.end('hi')
+  let out = ''
+  child.stdout.on('data', (chunk) => {
+    out += chunk
+  })
+  const events = () =>
+    out
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line))
+  assert.ok(await until(() => events().some((e) => e.relay === 'ask')), 'the relay asked nothing')
+  const ask = events().find((e) => e.relay === 'ask')
+  writeFileSync(inbox, `${JSON.stringify({ answer: ask.id, optionId: 'yes' })}\n`)
+  const code = await new Promise((resolve) => child.on('exit', resolve))
+  assert.equal(code, 0)
+  const text = events()
+    .filter((e) => e.update?.sessionUpdate === 'agent_message_chunk')
+    .map((e) => e.update.content.text)
+    .join('')
+  assert.deepEqual(JSON.parse(text), { outcome: 'selected', optionId: 'yes' })
+  assert.ok(!events().some((e) => e.relay === 'denied'))
 })
 
 const alive = (pid) => {
@@ -132,17 +169,19 @@ async function hungRun({ via = false, detached = false, exit = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-tree-'))
   const pids = join(dir, 'pids')
   const env = { ...process.env, FAKE_HANG: pids, ...(detached ? { FAKE_DETACHED: '1' } : {}), ...(exit ? { FAKE_EXIT: '1' } : {}) }
+  const outFile = join(dir, 'out')
+  writeFileSync(outFile, '')
   let starter
   let relayPid
   if (via) {
     const relayPidFile = join(dir, 'relay')
-    const script = `const r = require('node:child_process').spawn(process.execPath, ${JSON.stringify([relay, '--', process.execPath, agent])}, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); r.stdout.resume(); r.stdin.end('hi'); require('node:fs').writeFileSync(${JSON.stringify(relayPidFile)}, String(r.pid)); setInterval(() => {}, 1000)`
+    const script = `const fs = require('node:fs'); const r = require('node:child_process').spawn(process.execPath, ${JSON.stringify([relay, '--', process.execPath, agent])}, { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }); r.stdout.on('data', (d) => fs.appendFileSync(${JSON.stringify(outFile)}, d)); r.stdin.end('hi'); fs.writeFileSync(${JSON.stringify(relayPidFile)}, String(r.pid)); setInterval(() => {}, 1000)`
     starter = spawn(process.execPath, ['-e', script], { env, stdio: 'ignore', windowsHide: true })
     assert.ok(await until(() => existsSync(relayPidFile) && readFileSync(relayPidFile, 'utf8') !== ''), 'the relay did not start')
     relayPid = Number(readFileSync(relayPidFile, 'utf8'))
   } else {
     starter = spawn(process.execPath, [relay, '--', process.execPath, agent], { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-    starter.stdout.resume()
+    starter.stdout.on('data', (chunk) => appendFileSync(outFile, chunk))
     starter.stderr.resume()
     starter.stdin.end('hi')
     relayPid = starter.pid
@@ -152,43 +191,93 @@ async function hungRun({ via = false, detached = false, exit = false } = {}) {
     'the fake agent did not start its child',
   )
   const [agentPid, childPid] = readFileSync(pids, 'utf8').split(' ').map(Number)
-  return { starter, relayPid, agentPid, childPid }
+  // The relay's own events: on Windows, `job` once it is in its job object, naming the helper that holds it.
+  const events = () =>
+    readFileSync(outFile, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim())
+      .map((line) => JSON.parse(line))
+  return { starter, relayPid, agentPid, childPid, events }
 }
 const leftOf = (...pids) => `left running: ${pids.filter(alive).join(', ')}`
 
 const windowsOnly = { skip: process.platform === 'win32' ? false : 'Windows only: elsewhere the relay leads a process group' }
 
-test('on Windows, a relay killed outright takes the agent and its detached child with it', windowsOnly, async () => {
-  const { relayPid, agentPid, childPid } = await hungRun({ detached: true })
-  assert.ok(alive(agentPid) && alive(childPid))
+// The run went the job's way: a `job` event, and no notice that the job could not be made.
+const helperOf = (events) => {
+  assert.ok(!events.some((e) => e.relay === 'notice'), JSON.stringify(events.find((e) => e.relay === 'notice')))
+  const job = events.find((e) => e.relay === 'job')
+  assert.ok(job, 'the relay did not report its job')
+  return job.helper
+}
+
+test('on Windows, a relay killed outright takes the agent, its detached child and the job helper with it', windowsOnly, async () => {
+  const { relayPid, agentPid, childPid, events } = await hungRun({ detached: true })
+  const helper = helperOf(events())
+  assert.ok(alive(agentPid) && alive(childPid) && alive(helper))
   // As the engine stops a run on Windows: no handler of the relay's runs.
   process.kill(relayPid)
-  assert.ok(await until(() => !alive(agentPid) && !alive(childPid)), leftOf(agentPid, childPid))
+  assert.ok(await until(() => !alive(agentPid) && !alive(childPid) && !alive(helper)), leftOf(agentPid, childPid, helper))
 })
 
 test('on Windows, an agent that exits leaving a detached child of its own ends the run, and the child with it', windowsOnly, async () => {
-  const { starter, relayPid, agentPid, childPid } = await hungRun({ detached: true, exit: true })
+  const { starter, relayPid, agentPid, childPid, events } = await hungRun({ detached: true, exit: true })
+  const helper = helperOf(events())
   assert.ok(await until(() => !alive(relayPid)), leftOf(relayPid))
-  assert.ok(await until(() => !alive(agentPid) && !alive(childPid)), leftOf(agentPid, childPid))
+  assert.ok(await until(() => !alive(agentPid) && !alive(childPid) && !alive(helper)), leftOf(agentPid, childPid, helper))
   starter.kill()
 })
 
 test('on Windows, a relay whose starter is killed ends, and so do the agent and its detached child', windowsOnly, async () => {
-  const { starter, relayPid, agentPid, childPid } = await hungRun({ via: true, detached: true })
+  const { starter, relayPid, agentPid, childPid, events } = await hungRun({ via: true, detached: true })
+  assert.ok(await until(() => events().some((e) => e.relay === 'job')), 'the relay did not report its job')
+  const helper = helperOf(events())
   assert.ok(alive(relayPid) && alive(agentPid) && alive(childPid))
   // As when Claude Code itself is killed and nothing else ends the relay.
   starter.kill()
-  assert.ok(await until(() => !alive(relayPid) && !alive(agentPid) && !alive(childPid)), leftOf(relayPid, agentPid, childPid))
+  assert.ok(
+    await until(() => !alive(relayPid) && !alive(agentPid) && !alive(childPid) && !alive(helper)),
+    leftOf(relayPid, agentPid, childPid, helper),
+  )
 })
 
-test('on Windows, a relay that cannot make its job says so in a notice, and still runs', windowsOnly, () => {
-  const env = { ...process.env, FAKE_ECHO: '1', RELAY_POWERSHELL: join(tmpdir(), 'no-such-powershell.exe') }
-  const run = spawnSync(process.execPath, [relay, '--', process.execPath, agent], { input: 'hi', encoding: 'utf8', timeout: 30_000, env })
-  const events = run.stdout
-    .split('\n')
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line))
-  const notice = events.find((e) => e.relay === 'notice')
-  assert.match(notice?.message ?? '', /could not hold this run in a Windows job object \(the job helper could not start: spawn .*ENOENT/)
-  assert.ok(events.some((e) => e.relay === 'done'))
+// A relay whose job cannot be made says so in a notice and runs on: the helper's failures are in
+// windows-job.test.mjs, and the notice reaching the answer, failed or not, in tests/adapters/codex.test.ts.
+// No switch makes the relay itself fail to make its job: one would be a way to turn the job off.
+
+// A process's Windows PowerShell children: the job helper, before it reports itself.
+const childrenOf = (pid) =>
+  spawnSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='powershell.exe'").ProcessId`,
+    ],
+    {
+      encoding: 'utf8',
+      windowsHide: true,
+    },
+  )
+    .stdout.split(/\s+/)
+    .filter(Boolean)
+    .map(Number)
+
+test('on Windows, a relay killed while its job helper starts leaves no helper behind', windowsOnly, async () => {
+  const child = spawn(process.execPath, [relay, '--', process.execPath, agent], {
+    env: { ...process.env, FAKE_HANG: join(mkdtempSync(join(tmpdir(), 'relay-early-')), 'pids') },
+    stdio: ['pipe', 'ignore', 'ignore'],
+    windowsHide: true,
+  })
+  child.stdin.end('hi')
+  let helpers = []
+  const found = () => {
+    helpers = childrenOf(child.pid)
+    return helpers.length > 0
+  }
+  assert.ok(await until(found, 20_000), 'no helper started')
+  // Before the helper has answered: PowerShell is still compiling.
+  child.kill()
+  assert.ok(await until(() => helpers.every((pid) => !alive(pid)), 20_000), leftOf(...helpers))
 })

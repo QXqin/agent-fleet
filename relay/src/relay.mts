@@ -14,8 +14,6 @@
 //   RELAY_CONFIG      a JSON object of other config options to set, such as {"reasoning_effort": "high"}
 //   RELAY_POLICY      how permission requests are answered: allow, deny (the default; each denial is printed
 //                     as a denied line) or ask (every request goes to the plugin)
-//   RELAY_POWERSHELL  Windows only: the Windows PowerShell that holds the run's job object (default: the
-//                     system's own)
 // Prints each ACP session update as received, and {"relay": ...} lines for its own events; on Windows, a
 // blank line every few seconds.
 import { spawn, spawnSync } from 'node:child_process'
@@ -55,8 +53,8 @@ const endTree = (pid: number | undefined) => {
   // 128: no such process, which an agent that already exited is.
   if (r.error || (r.status !== 0 && r.status !== 128)) {
     const said = `${r.stdout ?? ''} ${r.stderr ?? ''}`.replace(/\s+/g, ' ').trim()
-    process.stderr.write(
-      `acp relay: could not end the agent's process tree (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ''})\n`,
+    notice(
+      `fleet could not end this run's processes (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ''}); check for ones left running.`,
     )
   }
 }
@@ -167,8 +165,11 @@ const prompt = await new Promise<string>((resolve) => {
 // joined before the agent starts so that the agent and all it starts are in it, ends them with the relay.
 if (WINDOWS) {
   const held = await holdInJob()
-  if (held.held) jobHeld = true
-  else
+  if (held.held) {
+    jobHeld = true
+    // Not shown: the plugin skips it. Tests read it to know the run went the job's way.
+    out({ relay: 'job', helper: held.helper })
+  } else
     notice(
       `fleet could not hold this run in a Windows job object (${held.why}), so a process the harness starts and leaves running may outlive the run.`,
     )

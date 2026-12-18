@@ -10256,8 +10256,9 @@ var TerminalHandle = class _TerminalHandle {
 // relay/src/windows-job.mts
 import { spawn } from "node:child_process";
 var SCRIPT = String.raw`
-$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+function Say([string]$line) { Write-Output $line }
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 $source = @'
 using System;
 using System.ComponentModel;
@@ -10266,44 +10267,67 @@ public static class FleetJob {
   [StructLayout(LayoutKind.Sequential)] struct Basic { public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit; public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize; public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass; }
   [StructLayout(LayoutKind.Sequential)] struct Io { public ulong ReadOperationCount, WriteOperationCount, OtherOperationCount, ReadTransferCount, WriteTransferCount, OtherTransferCount; }
   [StructLayout(LayoutKind.Sequential)] struct Extended { public Basic BasicLimitInformation; public Io IoInfo; public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit; public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed; }
+  [StructLayout(LayoutKind.Sequential)] struct BasicInfo { public IntPtr ExitStatus; public IntPtr PebBaseAddress; public IntPtr AffinityMask; public IntPtr BasePriority; public IntPtr UniqueProcessId; public IntPtr InheritedFromUniqueProcessId; }
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr process, int infoClass, ref BasicInfo info, int length, out int returned);
   [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr attributes, string name);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr job, int infoClass, ref Extended info, uint length);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-  [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long exited, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetExitCodeProcess(IntPtr process, out uint code);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  static IntPtr parent;
   static void Check(bool ok, string call) { if (!ok) { int code = Marshal.GetLastWin32Error(); throw new Exception(call + " failed: " + new Win32Exception(code).Message + " (" + code + ")"); } }
-  public static void Hold(uint pid) {
+  static long Created(IntPtr process) { long created, exited, kernel, user; Check(GetProcessTimes(process, out created, out exited, out kernel, out user), "GetProcessTimes"); return created; }
+  // Holds the parent, once it is proven to be the process that gave this id.
+  public static void Open(uint pid) {
+    BasicInfo self = new BasicInfo(); int returned;
+    int status = NtQueryInformationProcess(GetCurrentProcess(), 0, ref self, Marshal.SizeOf(typeof(BasicInfo)), out returned);
+    if (status != 0) throw new Exception("NtQueryInformationProcess failed: " + status);
+    if ((long)self.InheritedFromUniqueProcessId != pid) throw new Exception("the helper's parent is not the relay");
+    parent = OpenProcess(0x1101, false, pid); // PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+    Check(parent != IntPtr.Zero, "OpenProcess");
+    uint code; Check(GetExitCodeProcess(parent, out code), "GetExitCodeProcess");
+    if (code != 259) throw new Exception("the relay has already exited");
+    if (Created(parent) > Created(GetCurrentProcess())) throw new Exception("a process created after the helper holds the relay's id");
+  }
+  public static void Join() {
     IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
     Check(job != IntPtr.Zero, "CreateJobObject");
     Extended info = new Extended();
-    info.BasicLimitInformation.LimitFlags = 0x2000;
+    info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     Check(SetInformationJobObject(job, 9, ref info, (uint)Marshal.SizeOf(typeof(Extended))), "SetInformationJobObject");
-    IntPtr process = OpenProcess(0x0101, false, pid);
-    Check(process != IntPtr.Zero, "OpenProcess");
-    Check(AssignProcessToJobObject(job, process), "AssignProcessToJobObject");
-    CloseHandle(process);
+    Check(AssignProcessToJobObject(job, parent), "AssignProcessToJobObject");
   }
 }
 '@
 try {
-  Add-Type -TypeDefinition $source
-  [FleetJob]::Hold([uint32]$args[0])
+  Add-Type -TypeDefinition $source -ErrorAction Stop
+  [FleetJob]::Open([uint32]$args[0])
 } catch {
-  [Console]::Out.WriteLine('error ' + ($_.Exception.Message -replace '\s+', ' '))
+  Say ('error ' + ($_.Exception.Message -replace '\s+', ' ') + ' [' + $_.FullyQualifiedErrorId + '; ' + $ExecutionContext.SessionState.LanguageMode + ']')
   exit 2
 }
-[Console]::Out.WriteLine('ready')
+Say 'opened'
+if ([Console]::In.ReadLine() -ne 'join') { exit 0 }
+try { [FleetJob]::Join() } catch { Say ('error ' + ($_.Exception.Message -replace '\s+', ' ')); exit 2 }
+Say 'ready'
 while ($null -ne [Console]::In.ReadLine()) {}
 `;
-function holdInJob(timeoutMs = 3e4) {
-  const root = process.env.SystemRoot;
-  const powershell = process.env.RELAY_POWERSHELL || (root ? `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` : "");
+function systemPowerShell(env = process.env) {
+  const root = env.SystemRoot || env.windir;
+  return root ? `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe` : void 0;
+}
+function holdInJob(options = {}) {
+  const powershell = options.powershell ?? systemPowerShell();
   if (!powershell) return Promise.resolve({ held: false, why: "SystemRoot is not set, so Windows PowerShell could not be found" });
+  const openTimeoutMs = options.openTimeoutMs ?? 3e4;
   const command = `& { ${SCRIPT} } ${process.pid}`;
   return new Promise((resolve) => {
     let said = "";
     let errors = "";
     let settled = false;
+    let joining = false;
     const settle2 = (held) => {
       if (settled) return;
       settled = true;
@@ -10312,31 +10336,34 @@ function holdInJob(timeoutMs = 3e4) {
     };
     const helper = spawn(
       powershell,
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-EncodedCommand",
-        Buffer.from(command, "utf16le").toString("base64")
-      ],
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")],
       { stdio: ["pipe", "pipe", "pipe"], windowsHide: true }
     );
     const timer = setTimeout(() => {
+      if (joining) return;
       helper.kill();
-      settle2({ held: false, why: `the job helper did not answer within ${timeoutMs / 1e3} seconds` });
-    }, timeoutMs);
+      settle2({ held: false, why: `the job helper did not answer within ${openTimeoutMs / 1e3} seconds` });
+    }, openTimeoutMs);
     helper.on("error", (error2) => settle2({ held: false, why: `the job helper could not start: ${error2.message}` }));
+    helper.stdin.on("error", () => {
+    });
     helper.stderr.on("data", (chunk) => {
       errors = `${errors}${chunk}`.slice(-2e3);
     });
     helper.stdout.on("data", (chunk) => {
       said += chunk;
-      const line = said.split(/\r?\n/)[0] ?? "";
-      if (!said.includes("\n")) return;
-      if (line === "ready") settle2({ held: true });
-      else settle2({ held: false, why: line.startsWith("error ") ? line.slice(6) : `the job helper said ${JSON.stringify(line)}` });
+      for (; ; ) {
+        const end = said.indexOf("\n");
+        if (end < 0) return;
+        const line = said.slice(0, end).trim();
+        said = said.slice(end + 1);
+        if (line === "opened" && !settled && !joining) {
+          joining = true;
+          helper.stdin.write("join\n");
+        } else if (line === "ready" && helper.pid !== void 0) settle2({ held: true, helper: helper.pid });
+        else if (line.startsWith("error ")) settle2({ held: false, why: line.slice(6) });
+        else if (line) settle2({ held: false, why: `the job helper said ${JSON.stringify(line)}` });
+      }
     });
     helper.on("exit", (code) => {
       const why = errors.replace(/#< CLIXML|<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -10370,9 +10397,8 @@ var endTree = (pid) => {
   const r = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { encoding: "utf8", windowsHide: true, timeout: 15e3 });
   if (r.error || r.status !== 0 && r.status !== 128) {
     const said = `${r.stdout ?? ""} ${r.stderr ?? ""}`.replace(/\s+/g, " ").trim();
-    process.stderr.write(
-      `acp relay: could not end the agent's process tree (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ""})
-`
+    notice(
+      `fleet could not end this run's processes (taskkill ${r.error ? r.error.message : `exited ${r.status ?? r.signal}`}${said ? `: ${said}` : ""}); check for ones left running.`
     );
   }
 };
@@ -10452,8 +10478,10 @@ var prompt = await new Promise((resolve) => {
 });
 if (WINDOWS) {
   const held = await holdInJob();
-  if (held.held) jobHeld = true;
-  else
+  if (held.held) {
+    jobHeld = true;
+    out({ relay: "job", helper: held.helper });
+  } else
     notice(
       `fleet could not hold this run in a Windows job object (${held.why}), so a process the harness starts and leaves running may outlive the run.`
     );
