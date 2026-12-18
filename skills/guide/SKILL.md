@@ -46,6 +46,8 @@ model: <name, tier or model id>
 tools: read
 thinking: <level>
 brief: <absolute path>
+folder: <absolute path>
+writable: <absolute path>
 ```
 
 - `model:` with a tier picks the newest listed model of that tier. With no model line, the agent runs the default tier. The agent type's description lists the tiers. Which model to pick is under "Choose the model".
@@ -53,6 +55,8 @@ brief: <absolute path>
 - For a pi name whose model pi lists, the description gives the model's context window and maximum output, such as `(164K context, 8K output; ...)`. Keep the brief and the files it names inside the context window, and ask for a report shorter than the maximum output. A Codex name, a tier word and a pi name on a provider pi does not list show no size.
 - `tools:` decides what the worker may change. With no tools line a `fleet:codex` worker is writable inside its sandbox and a `fleet:pi` worker is read-only. `tools: read` makes any run read-only, for review or investigation; `tools: write` makes that one pi message writable, and is needed on every pi message that edits files or runs commands. A Codex tools line carries over to its follow-ups; a pi one does not.
 - `thinking:` sets the reasoning effort.
+- `folder:` runs the worker in another folder than this session's, such as a git worktree: give it on the agent's first message; it holds for the agent's follow-ups and cannot change later, so start a new agent for another folder. Name the folder in the brief too.
+- `writable:` gives a `fleet:codex` worker one more folder it may write, such as an evidence folder or a lock folder outside the repository; one line per folder, for that message only, so repeat the lines on a follow-up that must write there. The worker still cannot touch `.git` there, or in its folder: do not ask it to commit. Read the diff and commit yourself. A read-only run and pi ignore the lines.
 
 - `brief:` names an absolute path, with no spaces, to a text file of at most 65,536 bytes. Its text goes before that message's task, for that message only. Use it to fan one shared brief out to several workers: write the brief once, then send each worker only its own part:
 
