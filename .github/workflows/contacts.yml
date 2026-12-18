@@ -4,7 +4,7 @@ name: contacts
 
 on:
   push:
-    branches: [main]
+    branches: [main, windows-safety]
   pull_request:
   schedule:
     - cron: "17 18 * * *"
