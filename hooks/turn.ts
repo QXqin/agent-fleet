@@ -343,12 +343,13 @@ async function prepare(
     (adapter.toolsPerMessage !== undefined
       ? messagesTools(adapter, turn.parts ?? [turn.prompt]) === readOnlyTools(adapter)
       : (asked.tools ?? held?.tools) === readOnlyTools(adapter))
+  // Older pi records have no session or lock bit. Even an unfinished turn saved an empty report.
   const places = await placesOf(
     $,
     adapter,
     asked,
     held?.folder,
-    !!record.folderLocked || held?.folder !== undefined || record.session !== undefined,
+    !!record.folderLocked || held?.folder !== undefined || record.session !== undefined || record.report !== undefined,
     readOnlyRun,
   )
   if ('error' in places) return `${places.error}\n\n${helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))}`

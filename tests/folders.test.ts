@@ -265,7 +265,7 @@ test('a saved folder accepts the same Windows path, then refuses a changed real 
   store.seed('a1', { choice: { folder: 'C:\\project\\wt' }, session: 's1' })
   on('session.info', () => ({ value: { platform: 'windows' } as unknown as SessionInfo }))
   let realPath = 'C:\\project\\wt'
-  onStat(on, () => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath } }))
+  onStat(on, (path) => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: path === '/tmp' ? path : realPath } }))
   on('fs.list', () => ({ value: [] }))
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: C:/project/wt\ngo' })
   expect((await run($)).result.answer).toContain('all done')
@@ -294,7 +294,13 @@ test('the scoped worker note follows permissions, leaving slash commands and emp
 })
 
 for (const key of ['folder', 'writable'])
-  for (const problem of ['missing real path', 'unreadable', 'deep git', 'link', 'replaced'])
+  for (const [problem, reason] of [
+    ['missing real path', 'fleet could not resolve its real path.'],
+    ['unreadable', 'fleet could not finish checking /work/repo-wt.'],
+    ['deep git', 'it holds a git repository at /work/repo-wt/a/a/a/a/a/.GiT'],
+    ['link', 'fleet cannot check the link or special entry at /work/repo-wt/a.'],
+    ['replaced', 'could not confirm the same folder'],
+  ] as const)
     test(`${key} refuses a directory if ${problem}`, async ($, on) => {
       const spawns: Spawn[] = []
       arrange(on, spawns, split(lines))
@@ -325,9 +331,7 @@ for (const key of ['folder', 'writable'])
       })
       await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${key}: ${WORKTREE}\ngo` })
       const { result } = await run($)
-      expect(result.answer).toContain(
-        problem === 'replaced' ? 'could not confirm the same folder' : problem === 'deep git' ? 'holds a git repository' : 'fleet',
-      )
+      expect(result.answer).toContain(reason)
       expect(spawns).toHaveLength(0)
     })
 
@@ -339,7 +343,11 @@ test('only a complete scan can pass at the depth, count and time limits', async 
   const check = (list: (path: string) => Promise<unknown[]>) =>
     placesOf(
       {
-        fs: { stat: async () => ({ kind: 'dir', realPath: WORKTREE }), list },
+        env: { get: async () => undefined },
+        fs: {
+          stat: async (realPath: string) => ({ kind: 'dir', realPath }),
+          list: (path: string) => (path.startsWith(WORKTREE) ? list(path) : Promise.resolve([])),
+        },
         clock: {
           after: (_ms: number, fire: () => void) => {
             timeout = fire
@@ -367,4 +375,68 @@ test('only a complete scan can pass at the depth, count and time limits', async 
     return new Promise(() => {})
   })
   expect('error' in result && result.error).toContain('timed out')
+})
+
+for (const report of ['', 'last answer'])
+  test(`a pre-upgrade pi turn locks its implicit folder with report ${JSON.stringify(report)} and no session`, async ($, on) => {
+    const spawns: Spawn[] = []
+    const store = arrange(on, spawns, split(piLines))
+    store.seed('a1', { harness: 'pi', report })
+    places(on)
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\ngo` })
+    expect((await run($)).result.answer).toContain("an agent's folder is set by its first message")
+    expect(spawns).toEqual([])
+  })
+
+const metadata = [
+  { name: 'HEAD', kind: 'file' },
+  { name: 'objects', kind: 'dir' },
+  { name: 'refs', kind: 'dir' },
+] as const
+
+for (const key of ['folder', 'writable']) {
+  for (const [path, real, why] of [
+    ['C:/wt/GIT~1/logs', 'C:/wt/GIT~1/logs', 'short names'],
+    ['C:/wt/.git::$INDEX_ALLOCATION', 'C:/wt/.git', 'alternate data streams'],
+    ['/work/link', '/work/GIT~2', 'short names'],
+    ['/work/store', '/work/store', 'found a git directory at /work/store'],
+    ['/work/ref', '/work/store/objects/pack', 'inside a git directory at /work/store'],
+    ['/work', '/work', 'found a git directory at /work/store'],
+    ['/tmp', '/tmp', 'system temporary folder'],
+    ['/work/link', '/private/tmp/checkout', 'system temporary folder'],
+  ] as const)
+    test(`${key} rejects ${path} resolving to ${real} because of ${why}`, async ($, on) => {
+      const spawns: Spawn[] = []
+      arrange(on, spawns, split(lines))
+      places(on, { [path]: real }, [], {
+        '/work': [{ name: 'store', kind: 'dir' }],
+        '/work/store': [...metadata],
+      })
+      await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${key}: ${path}\ngo` })
+      expect((await run($)).result.answer).toContain(why)
+      expect(spawns).toEqual([])
+    })
+}
+
+test('temporary roots include Windows TEMP, TMP and a resolved TMPDIR, with directory boundaries', async () => {
+  const env: Record<string, string> = { TEMP: 'C:\\Temp\\', TMP: 'D:/Cache', TMPDIR: '/alias' }
+  const engine = {
+    env: { get: async (key: string) => env[key] },
+    session: { info: async () => ({ platform: 'windows' }) },
+    fs: {
+      stat: async (path: string) => ({ kind: 'dir', realPath: path === '/alias' ? '/scratch/tmp' : path }),
+      list: async () => [],
+    },
+    clock: { after: () => ({ cancel: () => {} }) },
+  } as unknown as Parameters<typeof placesOf>[0]
+  for (const adapter of [codex, pi]) {
+    for (const folder of ['c:/TEMP/work', 'D:/cache', '/scratch/tmp/demo']) {
+      const result = await placesOf(engine, adapter, { folder }, undefined, false, false)
+      expect('error' in result && result.error).toContain('system temporary folder')
+    }
+    for (const folder of ['C:/template', '/tmp2']) {
+      const result = await placesOf(engine, adapter, { folder }, undefined, false, false)
+      expect(result).toMatchObject({ folder })
+    }
+  }
 })

@@ -1,8 +1,8 @@
-import type { EngineInterface, Timer } from 'claude-code'
+import type { EngineInterface, FsEntry, Timer } from 'claude-code'
 import type { Adapter } from './adapter'
 import { isAbsolutePath, isDrivePath } from './prompt'
 
-type Engine = Pick<EngineInterface, 'fs' | 'session' | 'clock'>
+type Engine = Pick<EngineInterface, 'fs' | 'session' | 'clock' | 'env'>
 type ErrorAnswer = { error: string }
 type Places = { folder?: string; writable: string[]; notes: string[] }
 
@@ -10,8 +10,52 @@ type Places = { folder?: string; writable: string[]; notes: string[] }
 const LIMIT = { folders: 2000, depth: 32, ms: 15000 }
 const isGit = (name: string) => name.toLowerCase() === '.git'
 const identity = (path: string) => (isDrivePath(path) ? path.replaceAll('\\', '/').replace(/^./, (drive) => drive.toUpperCase()) : path)
+const ambiguous = (path: string) => /~\d|:/.test(isDrivePath(path) ? path.slice(2) : path)
+const ALIAS = 'fleet cannot verify short names (~ followed by a digit) or alternate data streams. Give the full folder path.'
+
+// The hook has no Node imports. Cover os.tmpdir()'s environment variables and defaults, and
+// both spellings when a temporary directory is a link (notably /tmp on macOS).
+const comparable = (path: string) => (isDrivePath(path) ? identity(path).toLowerCase() : path).replace(/\/+$/, '')
+async function temporaryFolders($: Engine, expired: () => boolean) {
+  const paths = new Set(['/private/tmp'])
+  const windows = (await $.env.get('SystemRoot')) || (await $.env.get('windir'))
+  const candidates = new Set([
+    '/tmp',
+    await $.env.get('TMPDIR'),
+    await $.env.get('TEMP'),
+    await $.env.get('TMP'),
+    windows && `${windows}/Temp`,
+  ])
+  for (const path of candidates) {
+    if (expired()) break
+    if (!path) continue
+    paths.add(comparable(path))
+    const real = (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath
+    if (real) paths.add(comparable(real))
+  }
+  return paths
+}
+
+function gitDirectory(entries: readonly FsEntry[]) {
+  const hasDirectory = (name: string) => entries.some((e) => e.kind === 'dir' && e.name.toLowerCase() === name)
+  return entries.some((e) => e.name.toLowerCase() === 'head') && hasDirectory('objects') && hasDirectory('refs')
+}
+
+// A bare or separate git directory has no special name. Check every ancestor, even when the
+// requested root itself is only a subdirectory such as objects/pack.
+async function insideGit($: Engine, root: string, expired: () => boolean) {
+  let parent = identity(root)
+  const base = isDrivePath(parent) ? 3 : 1
+  while (parent.length > base) {
+    parent = parent.slice(0, Math.max(base, parent.lastIndexOf('/')))
+    const entries = await $.fs.list(parent).catch(() => undefined)
+    if (!entries || expired()) return `fleet could not finish checking ${parent}.`
+    if (gitDirectory(entries)) return `it is inside a git directory at ${parent}. Give the working folder instead.`
+  }
+}
 
 async function resolveFolder($: Engine, path: string): Promise<{ path: string } | ErrorAnswer> {
+  if (ambiguous(path)) return { error: ALIAS }
   if (isDrivePath(path) && (await $.session.info().catch(() => undefined))?.platform !== 'windows')
     return { error: 'a drive path such as C:/ is absolute only on Windows. Give a path from /.' }
   const found = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
@@ -19,6 +63,7 @@ async function resolveFolder($: Engine, path: string): Promise<{ path: string } 
   if (found.kind !== 'dir') return { error: 'it is not a folder. Give the path of a folder.' }
   const real = found.realPath
   if (!real || !isAbsolutePath(real)) return { error: 'fleet could not resolve its real path.' }
+  if (ambiguous(real)) return { error: ALIAS }
   if ([...path.split(/[\\/]/), ...real.split(/[\\/]/)].some(isGit))
     return { error: 'it is a .git folder or inside one. Give the working folder instead.' }
   return { path: real }
@@ -30,6 +75,7 @@ async function scan($: Engine, root: string, expired: () => boolean): Promise<st
   for (const dir of queue) {
     const entries = await $.fs.list(dir.path).catch(() => undefined)
     if (!entries || expired()) return `fleet could not finish checking ${dir.path}.`
+    if (gitDirectory(entries)) return `fleet found a git directory at ${dir.path}. Give a working folder without git metadata inside it.`
     for (const entry of entries) {
       const path = `${dir.path}/${entry.name}`
       if (entry.isLink || entry.kind === 'other') return `fleet cannot check the link or special entry at ${path}.`
@@ -81,18 +127,26 @@ export async function placesOf(
   const places: Places = { writable: [], notes }
   if (wanted === undefined && !extra.length) return places
   return bounded($, async (expired) => {
+    const temporary = await temporaryFolders($, expired)
     const roots = extra.map((path) => ({ key: 'writable', path }))
     if (wanted !== undefined) roots.unshift({ key: 'folder', path: wanted })
     for (const { key, path } of roots) {
+      if (expired()) return { error: 'the folder check timed out.' }
       const bad = (why: string) => ({ error: `Invalid ${adapter.name} prompt line ${JSON.stringify(`${key}: ${path}`)}: ${why}` })
       const found = await resolveFolder($, path)
       if ('error' in found) return bad(found.error)
+      for (const candidate of [path, found.path].map(comparable))
+        for (const temp of temporary)
+          if (candidate === temp || candidate.startsWith(`${temp}/`))
+            return bad(
+              'Codex can already write in the system temporary folder, so it may not protect nested .git data. Choose a folder outside it.',
+            )
       if (key === 'folder' && locked && (!held || identity(found.path) !== identity(held)))
         return bad(
           `an agent's folder is set by its first message, and this agent ${held ? `works in ${held}` : "works in this session's folder"}. Start a new agent with this folder line.`,
         )
       if (expired()) return bad('the folder check timed out.')
-      const issue = await scan($, found.path, expired)
+      const issue = (await insideGit($, found.path, expired)) ?? (await scan($, found.path, expired))
       if (issue) return bad(issue)
       if (key === 'folder') places.folder = found.path
       else places.writable.push(found.path)
