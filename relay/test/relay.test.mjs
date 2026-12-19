@@ -138,35 +138,45 @@ test("with the deny policy, as in bypass mode, an agent's real permission reques
   assert.ok(!events.some((e) => e.relay === 'ask'))
 })
 
-test('with the ask policy and an inbox, the same request is asked, and the answer written to the inbox is the outcome', async () => {
-  const inbox = inboxFile()
-  const child = spawn(process.execPath, [relay, '--', process.execPath, agent], {
-    env: { ...process.env, FAKE_ASK: '1', RELAY_POLICY: 'ask', RELAY_INBOX: inbox },
-    stdio: ['pipe', 'pipe', 'ignore'],
-    windowsHide: true,
+for (const [what, fake, choice, result] of [
+  ['a command', { FAKE_ASK: '1' }, 'yes', { outcome: 'selected', optionId: 'yes' }],
+  ['an unlisted MCP tool', { RELAY_ALLOW_MCP: '["local*/other"]', FAKE_MCP: '[{}]' }, 'cancel', ['cancel']],
+  [
+    'an MCP request with extra permissions',
+    { RELAY_ALLOW_MCP: '["local*/lookup"]', FAKE_MCP: '[{"request":{"network":true}}]' },
+    'cancel',
+    ['cancel'],
+  ],
+])
+  test(`the ask policy forwards ${what} and honors the inbox answer`, async () => {
+    const inbox = inboxFile()
+    const child = spawn(process.execPath, [relay, '--', process.execPath, agent], {
+      env: { ...process.env, ...fake, RELAY_POLICY: 'ask', RELAY_INBOX: inbox },
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+    child.stdin.end('hi')
+    let out = ''
+    child.stdout.on('data', (chunk) => {
+      out += chunk
+    })
+    const events = () =>
+      out
+        .split('\n')
+        .filter((line) => line.trim())
+        .map((line) => JSON.parse(line))
+    assert.ok(await until(() => events().some((e) => e.relay === 'ask')), 'the relay asked nothing')
+    const ask = events().find((e) => e.relay === 'ask')
+    writeFileSync(inbox, `${JSON.stringify({ answer: ask.id, optionId: choice })}\n`)
+    const code = await new Promise((resolve) => child.on('exit', resolve))
+    assert.equal(code, 0)
+    const text = events()
+      .filter((e) => e.update?.sessionUpdate === 'agent_message_chunk')
+      .map((e) => e.update.content.text)
+      .join('')
+    assert.deepEqual(JSON.parse(text), result)
+    assert.ok(!events().some((e) => e.relay === 'denied' || e.relay === 'approved_mcp'))
   })
-  child.stdin.end('hi')
-  let out = ''
-  child.stdout.on('data', (chunk) => {
-    out += chunk
-  })
-  const events = () =>
-    out
-      .split('\n')
-      .filter((line) => line.trim())
-      .map((line) => JSON.parse(line))
-  assert.ok(await until(() => events().some((e) => e.relay === 'ask')), 'the relay asked nothing')
-  const ask = events().find((e) => e.relay === 'ask')
-  writeFileSync(inbox, `${JSON.stringify({ answer: ask.id, optionId: 'yes' })}\n`)
-  const code = await new Promise((resolve) => child.on('exit', resolve))
-  assert.equal(code, 0)
-  const text = events()
-    .filter((e) => e.update?.sessionUpdate === 'agent_message_chunk')
-    .map((e) => e.update.content.text)
-    .join('')
-  assert.deepEqual(JSON.parse(text), { outcome: 'selected', optionId: 'yes' })
-  assert.ok(!events().some((e) => e.relay === 'denied'))
-})
 
 const alive = (pid) => {
   try {
@@ -319,6 +329,8 @@ test('as on main, an ordinary interrupt sends literal option lines to the same A
 })
 
 for (const [name, env, message] of [
+  ['an active MCP grant', { RELAY_ALLOW_MCP: '["local/lookup"]' }, { interrupt: 'next' }],
+  ['a new MCP grant', {}, { interrupt: 'allow-mcp: local/lookup\nnext', restart: true }],
   ['a held folder', { FLEET_WORKSPACE: 'untrusted' }, { interrupt: 'next' }],
   ['a newly requested writable folder', {}, { interrupt: 'writable: /new\nnext', restart: true }],
 ])
@@ -378,4 +390,53 @@ test('a structured edit without command text receives a deny without an ask', ()
   assert.deepEqual(JSON.parse(text), { outcome: 'selected', optionId: 'no' })
   assert.ok(events.some((e) => e.relay === 'denied' && e.title === 'Edit files'))
   assert.ok(!events.some((e) => e.relay === 'ask'))
+})
+
+test('only live, unambiguous MCP approvals match exact names or a server prefix, once per call', () => {
+  const cases = [
+    { skip: true },
+    { done: true },
+    { input: { server: null } },
+    { input: { server: '' } },
+    { input: { tool: null } },
+    { input: { tool: 'lookup_more' } },
+    { input: { server: 'LOCAL' } },
+    { input: { server: 'unrelated' } },
+    { input: { server: 'exact-2', tool: 'get' } },
+    { start: { _meta: {} } },
+    { start: { kind: 'edit' } },
+    { start: { locations: [{ path: '/etc' }] } },
+    { input: { permissions: { fileSystem: { write: ['/'] } } } },
+    { request: { sessionId: 'other' } },
+    { request: { _meta: {} } },
+    { request: { _meta: { is_mcp_tool_approval: true, network: true } } },
+    { request: { additionalPermissions: { network: { enabled: true } } } },
+    {
+      request: {
+        options: [
+          { optionId: 'allow_always', kind: 'allow_once', name: 'Always' },
+          { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
+        ],
+      },
+    },
+    { call: { toolCallId: 'missing' } },
+    { call: { kind: 'edit' } },
+    { call: { _meta: { sandbox: 'danger-full-access' } } },
+    { call: { rawInput: { permissions: { file_system: { write: ['/'] } } } } },
+    { call: { rawInput: { command: 'git add .' } } },
+    { call: { sandboxPermissions: 'require_escalated' } },
+  ]
+  const noReject = { request: { options: [{ optionId: 'allow_always', kind: 'allow_always', name: 'Always' }] } }
+  const valid = [{ input: { server: 'exact', tool: 'get' } }, { input: { server: 'local' } }, { repeat: 2 }]
+  const { run, events, text } = relayRun({
+    RELAY_ALLOW_MCP: '["local*/lookup","exact/get"]',
+    RELAY_POLICY: 'deny',
+    FAKE_MCP: JSON.stringify([...cases, noReject, ...valid]),
+  })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(text), [...cases.map(() => 'cancel'), 'cancelled', 'allow_once', 'allow_once', 'allow_once', 'cancel'])
+  assert.deepEqual(
+    events.filter((e) => e.relay === 'approved_mcp').map((e) => e.name),
+    ['exact/get', 'local/lookup', 'local-2/lookup'],
+  )
 })

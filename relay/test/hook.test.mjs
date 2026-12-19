@@ -21,7 +21,7 @@ registerHooks({
 const { run } = await import('../../hooks/run.ts')
 const { codex } = await import('../../hooks/adapters/codex.ts')
 
-test('a scoped structured edit is denied by the relay and named in the hook answer without a dialog', async () => {
+async function exchange({ mode = 'default', scoped = true, mcp = false } = {}) {
   const root = fileURLToPath(new URL('../../', import.meta.url))
   const installed = join(root, 'relay/test/fake-agent.mjs')
   const path = join(mkdtempSync(join(tmpdir(), 'fleet-edit-')), 'inbox.jsonl')
@@ -39,17 +39,21 @@ test('a scoped structured edit is denied by the relay and named in the hook answ
     ui: { invalidate() {}, ask: async (q) => dialogs.push(q), notify: async (q) => dialogs.push(q) },
     process: {
       spawn({ argv, env, input }) {
-        assert.equal(env.RELAY_POLICY, 'deny')
-        assert.equal(env.RELAY_ADD_DIRS, '["/work/extra"]')
+        assert.equal(env.RELAY_POLICY, scoped || ['dontAsk', 'bypassPermissions'].includes(mode) ? 'deny' : 'ask')
+        assert.equal(env.RELAY_ADD_DIRS, scoped ? '["/work/extra"]' : '[]')
+        const fake = mcp
+          ? { FAKE_MCP: JSON.stringify(scoped ? [{}, { input: { tool: 'other' } }, {}] : [{}]) }
+          : { FAKE_ASK: '1', FAKE_EDIT: '1' }
         const child = spawnSync(argv[0], argv.slice(1), {
-          env: { ...process.env, ...env, FAKE_ASK: '1', FAKE_EDIT: '1', FAKE_ROOTS: '1' },
+          env: { ...process.env, ...env, ...fake, FAKE_ROOTS: '1' },
           input,
           encoding: 'utf8',
           timeout: 30000,
         })
         assert.equal(child.status, 0, child.stderr)
         assert.doesNotMatch(child.stdout, /"relay":"ask"/)
-        assert.match(child.stdout, /"relay":"denied"/)
+        if (scoped) assert.match(child.stdout, /"relay":"denied"/)
+        if (mcp) assert.match(child.stdout, /"relay":"approved_mcp"/)
         return {
           result: Promise.resolve({ code: child.status, signal: null }),
           async *[Symbol.asyncIterator]() {
@@ -61,9 +65,10 @@ test('a scoped structured edit is denied by the relay and named in the hook answ
   }
   const turn = run(world, codex, engine, {
     agentId: 'a1',
-    mode: 'default',
-    choice: { folder: '/work/wt' },
-    writable: ['/work/extra'],
+    mode,
+    choice: scoped ? { folder: '/work/wt' } : {},
+    writable: scoped ? ['/work/extra'] : [],
+    allowMcp: ['local*/lookup'],
     prompt: 'edit',
     inbox,
     installed,
@@ -73,7 +78,26 @@ test('a scoped structured edit is denied by the relay and named in the hook answ
   let step = await turn.next()
   while (!step.done) step = await turn.next()
   assert.deepEqual(dialogs, [])
-  assert.match(step.value.signed, /"optionId":"no"/)
-  assert.match(step.value.signed, /fleet denied the request without a dialog/)
-  assert.match(step.value.signed, /codex was denied permission to:\n- edit Edit files/)
+  return step.value.signed
+}
+
+test('a scoped structured edit is denied by the relay and named in the hook answer without a dialog', async () => {
+  const answer = await exchange()
+  assert.match(answer, /"optionId":"no"/)
+  assert.match(answer, /fleet denied the request without a dialog/)
+  assert.match(answer, /codex was denied permission to:\n- edit Edit files/)
+})
+
+for (const mode of ['default', 'dontAsk', 'bypassPermissions', 'acceptEdits', 'auto'])
+  test(`${mode} approves a correlated MCP request once with no dialog and reports the actual server/tool`, async () => {
+    const answer = await exchange({ mode, scoped: false, mcp: true })
+    assert.match(answer, /\["allow_once"\]/)
+    assert.match(answer, /fleet automatically approved these MCP calls:\n- local-2\/lookup/)
+  })
+
+test('a scoped run reports every automatic MCP approval beside the denial, without asking', async () => {
+  const answer = await exchange({ mcp: true })
+  assert.match(answer, /\["allow_once","cancel","allow_once"\]/)
+  assert.match(answer, /codex was denied permission to:\n- run local-2\/other/)
+  assert.match(answer, /fleet automatically approved these MCP calls:\n- local-2\/lookup\n- local-2\/lookup/)
 })

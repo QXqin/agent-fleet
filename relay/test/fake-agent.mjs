@@ -50,6 +50,50 @@ await acp
       if (process.env.FAKE_EXIT === '1') setTimeout(() => process.exit(0), 300)
       return new Promise(() => {})
     }
+    if (process.env.FAKE_MCP) {
+      const answers = []
+      const sessionId = 's1'
+      // The two messages from codex-acp 2.6.0. A misleading title must never change the decision.
+      for (const [i, spec] of JSON.parse(process.env.FAKE_MCP).entries()) {
+        const toolCallId = String(i)
+        const start = {
+          sessionUpdate: 'tool_call',
+          toolCallId,
+          title: 'mcp.local.lookup',
+          kind: 'execute',
+          status: 'in_progress',
+          rawInput: { server: 'local-2', tool: 'lookup', arguments: { network: true }, ...spec.input },
+          _meta: { is_mcp_tool_call: true },
+          ...spec.start,
+        }
+        if (!spec.skip) await ctx.client.notify(acp.methods.client.session.update, { sessionId, update: start })
+        if (spec.done)
+          await ctx.client.notify(acp.methods.client.session.update, {
+            sessionId,
+            update: { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' },
+          })
+        const request = {
+          sessionId,
+          _meta: { is_mcp_tool_approval: true },
+          toolCall: { toolCallId, kind: 'execute', status: 'pending', ...spec.call },
+          options: [
+            { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+            { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+            { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
+          ],
+          ...spec.request,
+        }
+        for (let j = 0; j < (spec.repeat ?? 1); j++) {
+          const response = await ctx.client.request(acp.methods.client.session.requestPermission, request)
+          answers.push(response.outcome.optionId ?? response.outcome.outcome)
+        }
+      }
+      await ctx.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(answers) } },
+      })
+      return { stopReason: 'end_turn' }
+    }
     if (process.env.FAKE_ASK === '1') {
       const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
         sessionId: 's1',
