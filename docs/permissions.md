@@ -2,11 +2,11 @@
 
 What a worker can do depends on its harness (Codex or pi), on Claude Code's permission mode when the agent starts, and on the `tools:` line.
 
-- **Read-only runs** (plan mode or `tools: read`) use Codex's read-only sandbox with MCP servers and plugins disabled. fleet refuses the run if it cannot list the user's MCP servers to disable them. Where a project `.codex` directory exists in or above the working folder, fleet also applies the project trust filter described below.
+- **Read-only runs** (plan mode or `tools: read`) use Codex's read-only sandbox with plugins disabled. MCP servers are disabled unless named by `allow-mcp:`. fleet refuses the run if it cannot list the user's MCP servers to disable them. Where a project `.codex` directory exists in or above the working folder, fleet also applies the project trust filter described below.
 - **Otherwise:** Codex works in its workspace sandbox and asks before going past it. Codex also edits outside a Git repository.
 - In ordinary default and accept-edits runs, a Codex question that fleet forwards shows in Claude Code's dialog with a one-time allow or deny. An unanswered question or `claude -p` means deny.
-- **Bypass and don't-ask modes:** the relay denies every permission request Codex sends, itself, before it reaches Claude Code, and the answer names each denied request. Bypass mode lets Claude's own tools run unasked; it does not approve anything for another model's harness. What Codex does without asking is up to its own sandbox in workspace-write mode, from your Codex config: by default that is edits inside the project folder, with no write outside it, no network call and a read-only `.git`, so `git add` and `git commit` need a request, which is denied. Commit the worker's changes yourself after reading the diff.
-- **Folder restrictions take precedence in every mode.** With an explicit `folder:` (including one kept from the first message) or an active `writable:` grant, fleet denies every Codex permission request without a dialog, regardless of the tool name or command. This includes requests for `git add`, `git commit` and network access. In auto mode fleet leaves `codexAutoProfile` out so a profile reviewer cannot approve a request before fleet sees it. Read the diff and commit yourself. For command-line network access, start a separate agent without either option, subject to its usual permissions.
+- **Bypass and don't-ask modes:** the relay denies requests without a dialog except for matching `allow-mcp:` calls. The answer names denied requests. Bypass mode lets Claude's own tools run unasked; it does not approve anything for another model's harness. What Codex does without asking is up to its own sandbox in workspace-write mode, from your Codex config: by default that is edits inside the project folder, with no write outside it, no network call and a read-only `.git`, so `git add` and `git commit` need a request, which is denied. Commit the worker's changes yourself after reading the diff.
+- **Folder restrictions take precedence in every mode.** With an explicit `folder:` (including one kept from the first message) or an active `writable:` grant, fleet denies permission requests without a dialog except for matching `allow-mcp:` calls. This includes requests for `git add`, `git commit` and network access. In auto mode fleet leaves `codexAutoProfile` out so a profile reviewer cannot approve a request before fleet sees it. Read the diff and commit yourself. For command-line network access, start a separate agent without either option, subject to its usual permissions.
 - In the default workspace sandbox, writing the top-level `.git` normally requires approval. See the limits below. In the default and accept-edits modes fleet allows a plain `git add` or `git commit` once without asking you, and shows it as a step, except in a run with a `folder:` or `writable:` line (above). Anything else is asked: `--amend`, any option before the subcommand, shell operators or substitution, and every other git write.
 - **Ordinary auto mode** uses the selected Codex profile and its approver. Requests that still reach fleet can open a dialog. With `off`, auto mode asks as default mode does. Read-only runs stay read-only.
 - A new Codex session gets a short worker note. On ordinary text tasks fleet refreshes it during folder restrictions and on the first task after they end. The restricted note asks the worker to leave changes uncommitted. Empty prompts and slash commands pass through. A new Codex or pi session with `CLAUDE.md` and no `AGENTS.md` also gets a pointer to `CLAUDE.md`.
@@ -16,7 +16,7 @@ What a worker can do depends on its harness (Codex or pi), on Claude Code's perm
 
 ## Folder checks and Codex enforcement
 
-`folder:` chooses the working directory. `writable:` adds roots through ACP for one message. An ordinary Codex `interrupt:` stays on the same ACP connection and delivers the interruption text literally. When the agent has an explicit working folder, has extra writable folders or receives new folder options, fleet starts a fresh relay. It checks incoming folder options before cancelling the current step and checks again on restart. On resume fleet replaces the runtime workspace roots with the working directory and the new grants, even when none remain. It cannot undo writes already made. An ordinary steer cannot carry folder options or run while extra grants are active. Send an interrupt or a separate follow-up.
+`folder:` chooses the working directory. `writable:` adds roots through ACP for one message. An ordinary Codex `interrupt:` stays on the same ACP connection and delivers the interruption text literally. When the agent has an explicit working folder, has active writable or MCP grants or receives new folder or MCP options, fleet starts a fresh relay. It checks incoming folder and MCP options before cancelling the current step and checks again on restart. On resume fleet replaces the runtime workspace roots with the working directory and the new grants, even when none remain. It cannot undo writes already made. An ordinary steer cannot carry folder or MCP options or run while extra grants are active. Send an interrupt or a separate follow-up.
 
 fleet requires an absolute real path. It rejects short-name patterns such as `GIT~1` and colons outside a drive prefix, including Windows alternate data streams. It checks each root and its ancestors for Git metadata. A directory with `HEAD`, `objects/` and `refs/` counts as a Git directory even if it has another name, as in a bare repository or a separate git directory. Neither the directory itself nor anything inside it can be a root.
 
@@ -30,14 +30,19 @@ codex-acp supplies trusted project entries for working and extra folders. In res
 
 ## MCP approvals
 
-In a folder-restricted run or in bypass mode, only enabled MCP tools that Codex allows without approval can run. Read-only runs disable MCP altogether. fleet has no separate allowlist. An MCP server can have access outside the command sandbox. Only preapprove tools you trust.
+Use `allow-mcp:` only for **trusted read-only tools**. MCP servers can act outside the Codex sandbox. fleet does not inspect arguments. The following task keeps Codex read-only and allows searches on matching servers for this message.
 
-Configure approval in `~/.codex/config.toml`. This applies to **all your Codex sessions**, including those outside fleet. On clients that support `alwaysAllow`, add the tool name to that server's list. Codex CLI 0.178.0 still asked for approval with `alwaysAllow = ["tavily_search"]`. On that version use the tool's own approval setting, for example
-
-```toml
-[mcp_servers.tavily.tools.tavily_search]
-approval_mode = "approve"
+```text
+tools: read
+allow-mcp: tavily*/tavily_search
+Find the release notes and cite the source.
 ```
+
+In every permission mode the relay approves each matching call once, without a dialog. It never selects a session or permanent grant. It checks the structured MCP markers on both the call and the approval request and joins them by session and call ID. It reads the server and tool from the call's structured input. A title alone, a missing or ambiguous identity, a request with extra filesystem, network or sandbox permissions, or an unlisted tool follows the normal ask or deny policy. The answer lists the actual `server/tool` for each automatic approval alongside denials.
+
+Repeat one line per tool on every follow-up or `interrupt:` that needs it. Omission removes the grant. A steer cannot carry the line or run while a grant is active. pi runs with `--no-mcp` and reports ignored grants.
+
+In plan mode and with `tools: read`, fleet lists configured servers, disables every nonmatching server and keeps plugins off. A disabled server stays disabled. Without a grant all servers stay off. Other tools on a matching server may still be visible. fleet controls only requests Codex sends it. Tools Codex already permits without asking can run on an enabled server. Review those settings and trust every server a prefix can match. Use an exact server name to narrow access. These grants do not change your Codex configuration.
 
 ## pi and process lifetime
 

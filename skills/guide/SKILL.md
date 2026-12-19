@@ -48,6 +48,7 @@ thinking: <level>
 brief: <absolute path>
 folder: <absolute path>
 writable: <absolute path>
+allow-mcp: <server>/<tool>
 ```
 
 - `model:` with a tier picks the newest listed model of that tier. With no model line, the agent runs the default tier. The agent type's description lists the tiers. Which model to pick is under "Choose the model".
@@ -57,6 +58,7 @@ writable: <absolute path>
 - `thinking:` sets the reasoning effort.
 - `folder:` sets the working directory for Codex and pi. The first message fixes it even if omitted. Start a new agent to change it. Use an existing absolute path without spaces. Name it in the brief too. Choose a location outside system temporary directories for both folder options. fleet refuses short-name patterns like `GIT~1`, paths in Git metadata, nested repositories and incomplete scans. Use smaller trees if a check exceeds 32 levels, 2,000 subfolders per root or 15 seconds overall.
 - `writable:` grants Codex an extra writable folder for one message. Repeat each path on its own line on every follow-up or interrupt that needs it. Read-only runs and pi ignore `writable:` but still honor `folder:`. pi has no sandbox.
+- Use `allow-mcp:` only for a trusted read-only tool the task needs. Write one line per tool. A trailing `*` on a nonempty server prefix covers names such as `tavily` and `tavily-2` in `allow-mcp: tavily*/tavily_search`. Spell the tool exactly. fleet automatically approves each matching call for this message without checking arguments. pi ignores this option and says so.
 
 - `brief:` names an absolute path, with no spaces, to a text file of at most 65,536 bytes. Its text goes before that message's task, for that message only. Use it to fan one shared brief out to several workers: write the brief once, then send each worker only its own part:
 
@@ -87,7 +89,7 @@ With no model line, a worker runs the model file's default, else the default tie
 ## Steer a running worker
 
 - `SendMessage` to the agent reaches the worker at its next step.
-- A message starting `interrupt:` stops the current step. When folder options apply, send fresh grants and the task together. Without folder options an ordinary interrupt passes the text through, with pi still checking its tools line. Ordinary steers cannot carry folder options and are refused while extra folders are writable.
+- A message starting `interrupt:` stops the current step. Repeat the `writable:` and `allow-mcp:` grants the replacement task needs. Omitting a grant revokes it. Without folder or MCP options in effect or requested, an ordinary interrupt passes through unchanged, with pi still checking its tools line. Steers cannot carry folder or MCP options and are refused while extra writable folders or MCP grants are active.
 - After the worker finishes, a follow-up `SendMessage` continues the same worker with its context.
 - Text typed into the agent's own view reaches the worker at its next step, which can be over a minute away, and cannot interrupt a step; use `SendMessage` to steer.
 - An agent does not finish while its own view is open. After typing into an agent's view, switch back to the main view. When driving another session through tmux, the view opens from the main prompt with Down, Down, Enter.
@@ -112,11 +114,11 @@ With no model line, a worker runs the model file's default, else the default tie
 
 ## Permissions
 
-- With an explicit working folder or active extra grants, fleet denies every Codex permission request without a dialog, including in auto mode. Codex enforces the sandbox. Read the diff and commit yourself. For command-line network access, dispatch a separate worker without these options.
-- In these runs and in bypass mode only enabled MCP tools Codex runs without approval are usable. Read-only runs disable MCP. Approval settings affect all Codex use. On CLI 0.178.0 use tool-level `approval_mode = "approve"` for trusted tools, as `alwaysAllow` alone did not prevent a request.
+- With an explicit working folder or extra writable folders, fleet denies sandbox escalations without a dialog, including in auto mode. Codex enforces the sandbox. Read the diff and commit yourself. For command-line network access, dispatch a separate worker without these options.
+- `allow-mcp:` works in all modes. Read-only Codex runs keep only matching servers, with plugins off. MCP servers operate outside the sandbox. Other tools on those servers can still run if Codex permits them without asking. Check automatic approvals and denials in the worker's answer.
 - In ordinary auto mode the worker runs with the person's Codex permission profile, and Codex's own reviewer decides what leaves the sandbox.
 - Codex in bypass mode: the worker keeps to its sandbox, and every request past it, a commit included, is denied without a dialog. Commit its work yourself after reading the diff.
-- In ordinary default and accept-edits runs Codex permission requests open a dialog except for a plain `git add` or `git commit`.
+- In ordinary default and accept-edits runs Codex permission requests open a dialog except for matching `allow-mcp:` calls and a plain `git add` or `git commit`.
 - Plan mode and `tools: read` are read-only.
 - A read-only Codex run in a folder with a project `.codex` folder starts. Codex loads none of that project's config, MCP servers or hooks, and does not load `AGENTS.md` itself: the worker's first prompt tells it to read `AGENTS.md`.
 - pi never asks for permission. Each message is read-only unless it says `tools: write`; for that message it has no dialogs and runs its tools as the person, with no sandbox.
