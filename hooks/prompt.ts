@@ -210,7 +210,7 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
     `brief: <path>       an absolute path, with no spaces, to a text file of at most ${BRIEF_BYTES} bytes, put before this message's task; it does not carry over to follow-ups.`,
   )
   lines.push(
-    `folder: <path>      an absolute path, with no spaces, to the folder ${name} works in. The first message fixes the folder even if it omits this line. fleet refuses paths inside .git, nested repositories and incomplete checks.`,
+    `folder: <path>      an absolute path, with no spaces, to the folder ${name} works in. The first message fixes the folder even if it omits this line. Choose a path outside system temporary folders. fleet refuses paths inside Git metadata, nested repositories and incomplete checks.`,
   )
   lines.push(
     adapter.writableFolders

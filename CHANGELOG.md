@@ -4,6 +4,9 @@ Each release is a `chore: release <version>` commit; from 0.13.1 each also has a
 
 ## Unreleased
 
+- Ordinary Codex interrupts keep the same connection. Ordinary Codex and pi interrupts leave model and brief lines in the message. fleet checks folder changes before interrupting and keeps the original folder for existing pi agents. Ordinary Codex runs inherit `CODEX_CONFIG` as before.
+- Folder checks reject system temporary directories, short-name and stream aliases, and Git metadata in bare repositories and separate Git directories. See [Permissions](docs/permissions.md) for the limits of sandbox protection and saved Codex approval rules.
+
 - `folder:` sets a Codex or pi agent's working folder on its first message. `writable:` gives Codex extra writable folders for one message. Follow-ups and interrupts replace those grants, including on resume. Send folder options separately from steers. pi and read-only runs ignore only the extra grants.
 - fleet checks each named root for nested repositories and refuses incomplete checks. In Codex runs with an explicit working folder or active extra grants, fleet suppresses project trust and denies every permission request without a dialog, even in auto mode. Read the diff and commit yourself. As in bypass mode, MCP tools need approval-free execution in Codex. See [Permissions](docs/permissions.md).
 - Under fleet, pi has only its built-in tools: read, bash, edit, write, grep, find and ls (`--tools`, `--no-mcp`). The gate registers its own bash, edit and write, made by pi's own factories with pi's settings, which check the permission again as they start, so a call that passed its check and waits to start beside its siblings is refused once a read-only message has arrived. Extension tools, MCP servers and codemode are not offered in a fleet run, and an extension with its own bash, edit or write keeps the gate, and so the run, from loading. pi used outside fleet is unchanged.

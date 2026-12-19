@@ -55,7 +55,7 @@ writable: <absolute path>
 - For a pi name whose model pi lists, the description gives the model's context window and maximum output, such as `(164K context, 8K output; ...)`. Keep the brief and the files it names inside the context window, and ask for a report shorter than the maximum output. A Codex name, a tier word and a pi name on a provider pi does not list show no size.
 - `tools:` decides what the worker may change. With no tools line a `fleet:codex` worker is writable inside its sandbox and a `fleet:pi` worker is read-only. `tools: read` makes any run read-only, for review or investigation; `tools: write` makes that one pi message writable, and is needed on every pi message that edits files or runs commands. A Codex tools line carries over to its follow-ups; a pi one does not.
 - `thinking:` sets the reasoning effort.
-- `folder:` sets the working directory for Codex and pi. The first message fixes it even if omitted. Start a new agent to change it. Use an existing absolute path without spaces. Name it in the brief too. fleet refuses paths in `.git`, nested repositories and incomplete scans. Use smaller trees if a check exceeds 32 levels, 2,000 subfolders per root or 15 seconds overall.
+- `folder:` sets the working directory for Codex and pi. The first message fixes it even if omitted. Start a new agent to change it. Use an existing absolute path without spaces. Name it in the brief too. Choose a location outside system temporary directories for both folder options. fleet refuses short-name patterns like `GIT~1`, paths in Git metadata, nested repositories and incomplete scans. Use smaller trees if a check exceeds 32 levels, 2,000 subfolders per root or 15 seconds overall.
 - `writable:` grants Codex an extra writable folder for one message. Repeat each path on its own line on every follow-up or interrupt that needs it. Read-only runs and pi ignore `writable:` but still honor `folder:`. pi has no sandbox.
 
 - `brief:` names an absolute path, with no spaces, to a text file of at most 65,536 bytes. Its text goes before that message's task, for that message only. Use it to fan one shared brief out to several workers: write the brief once, then send each worker only its own part:
@@ -87,7 +87,7 @@ With no model line, a worker runs the model file's default, else the default tie
 ## Steer a running worker
 
 - `SendMessage` to the agent reaches the worker at its next step.
-- A message starting `interrupt:` stops the current step and runs with fresh folder grants. Send the new options and task together in one message. Ordinary steers cannot carry folder options and are refused while extra folders are writable.
+- A message starting `interrupt:` stops the current step. When folder options apply, send fresh grants and the task together. Without folder options an ordinary interrupt passes the text through, with pi still checking its tools line. Ordinary steers cannot carry folder options and are refused while extra folders are writable.
 - After the worker finishes, a follow-up `SendMessage` continues the same worker with its context.
 - Text typed into the agent's own view reaches the worker at its next step, which can be over a minute away, and cannot interrupt a step; use `SendMessage` to steer.
 - An agent does not finish while its own view is open. After typing into an agent's view, switch back to the main view. When driving another session through tmux, the view opens from the main prompt with Down, Down, Enter.
