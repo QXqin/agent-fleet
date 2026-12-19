@@ -284,7 +284,7 @@ const result = await acp
     const roots = addDirs.length > 0 ? { additionalDirectories: addDirs } : {}
     if (addDirs.length > 0 && !init.agentCapabilities?.sessionCapabilities?.additionalDirectories)
       fail('the agent does not take additional folders (ACP additionalDirectories), so a writable line cannot be honoured')
-    const resume = process.env.RELAY_SESSION
+    const resume = process.env.RELAY_SESSION || undefined
     const opened = resume
       ? await ctx.request(acp.methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [], ...roots }).catch((error: unknown) => {
           const message = reason(error)

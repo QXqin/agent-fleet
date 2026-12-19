@@ -1,11 +1,26 @@
 // folder and writable lines: where a worker works, and which other folders a Codex worker may write.
 import type { FsEntry, SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
-
 import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
 import { helpOf, promptOf } from '../hooks/prompt'
-import { AGENT, agentStore, arrange, ENTRY, ENV, lines, NODE, onStat, pinRead, run, type Spawn, STEP, split, taskOf } from './helpers'
+import {
+  AGENT,
+  agentStore,
+  arrange,
+  ENTRY,
+  ENV,
+  fixturePath,
+  lines,
+  NODE,
+  onStat,
+  pinRead,
+  run,
+  type Spawn,
+  STEP,
+  split,
+  taskOf,
+} from './helpers'
 
 type TestOn = Parameters<TestBody>[1]
 
@@ -25,7 +40,7 @@ function places(
     throw new Error('ENOENT')
   })
   on('fs.list', (_, e) => ({
-    value: (listed[e.path] ?? []).map((entry): FsEntry => ({ ...entry, size: 0, mtimeMs: 0, isLink: false }) as FsEntry),
+    value: (listed[fixturePath(e.path)] ?? []).map((entry): FsEntry => ({ ...entry, size: 0, mtimeMs: 0, isLink: false }) as FsEntry),
   }))
 }
 // The text the step streamed, as Claude reads it when the agent does not hand back.
@@ -72,7 +87,7 @@ test("a folder line starts codex in that folder and is kept for the agent's foll
   await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'now fix it' })
   await run($, { ...STEP, turnId: 't2', messageCount: 2 })
   expect(spawns[1]?.cwd).toBe(WORKTREE)
-  expect(addDirs(spawns[1])).toBeUndefined()
+  expect(addDirs(spawns[1])).toEqual([])
 })
 
 test('a folder is set once: a follow-up naming another is refused and runs nothing', async ($, on) => {
@@ -148,9 +163,9 @@ test('a read-only message ignores its writable lines and says so', async ($, on)
     e.argv[0] === 'node' ? { value: NODE } : e.argv[0] === 'codex' ? { value: { ...NODE, stdout: '[]' } } : next(e),
   )
   on('fs.stat', (_, e) => {
-    if (e.path === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
-    if (e.path.endsWith('/.codex')) throw new Error('ENOENT')
-    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
+    if (fixturePath(e.path) === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
+    if (fixturePath(e.path).endsWith('/.codex')) throw new Error('ENOENT')
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: fixturePath(e.path) } }
   })
   on('fs.list', () => ({ value: [] }))
   pinRead(on)
@@ -163,7 +178,7 @@ test('a read-only message ignores its writable lines and says so', async ($, on)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: `tools: read\nwritable: ${EVIDENCE}\nlook` })
   const { chunks, result } = await run($)
   expect(spawns).toHaveLength(1)
-  expect(addDirs(spawns[0])).toBeUndefined()
+  expect(addDirs(spawns[0])).toEqual([])
   expect(result.answer).toContain('This message ran read-only, so its writable lines were ignored')
   expect(streamed(chunks as never)).toContain('This message ran read-only, so its writable lines were ignored')
 })

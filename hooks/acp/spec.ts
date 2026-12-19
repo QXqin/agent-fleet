@@ -24,12 +24,14 @@ function relayEnv(c: {
 }) {
   return {
     RELAY_POLICY: c.policy,
-    ...(c.inbox ? { RELAY_INBOX: c.inbox, RELAY_STEER: c.steer } : {}),
-    ...(c.session ? { RELAY_SESSION: c.session } : {}),
-    ...(c.model ? { RELAY_MODEL: c.model } : {}),
-    ...(c.agentMode ? { RELAY_AGENT_MODE: c.agentMode } : {}),
-    ...(c.config && Object.keys(c.config).length > 0 ? { RELAY_CONFIG: JSON.stringify(c.config) } : {}),
-    ...(c.writable && c.writable.length > 0 ? { RELAY_ADD_DIRS: JSON.stringify(c.writable) } : {}),
+    // spawn overlays the host environment. Even an absent option must replace an inherited one.
+    RELAY_INBOX: c.inbox ?? '',
+    RELAY_STEER: c.inbox ? c.steer : '',
+    RELAY_SESSION: c.session ?? '',
+    RELAY_MODEL: c.model ?? '',
+    RELAY_AGENT_MODE: c.agentMode ?? '',
+    RELAY_CONFIG: JSON.stringify(c.config ?? {}),
+    RELAY_ADD_DIRS: JSON.stringify(c.writable ?? []),
   }
 }
 
@@ -84,6 +86,8 @@ export function acpStart(spec: AcpSpec, run: AcpRun): ProcessSpawnRequest {
   return {
     argv: relayArgv(run.root, run.command ?? spec.command),
     env: {
+      ...spec.env,
+      ...run.env,
       ...relayEnv({
         inbox: run.inbox,
         steer: spec.steer,
@@ -94,8 +98,6 @@ export function acpStart(spec: AcpSpec, run: AcpRun): ProcessSpawnRequest {
         config,
         writable: run.writable,
       }),
-      ...(spec.env ?? {}),
-      ...(run.env ?? {}),
     },
     input: run.prompt,
   }

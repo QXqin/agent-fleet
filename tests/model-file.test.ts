@@ -5,7 +5,7 @@ import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
 import { MODEL_FILE, type NamedModels, parseModelFile } from '../hooks/model-file'
 import { descriptionOf, helpOf, modelOf } from '../hooks/prompt'
-import { arrange, lines, onRead, run, type Spawn, STEP, split } from './helpers'
+import { arrange, fixturePath, lines, onRead, run, type Spawn, STEP, split } from './helpers'
 
 type On = Parameters<TestBody>[1]
 
@@ -274,10 +274,10 @@ function liveFile(on: On, holder: { file: unknown }) {
   const shown: string[] = []
   mock.env(on, { PATH: '/opt/bin', HOME: '/home/u' })
   on('fs.stat', (_, e) => {
-    if (e.path !== '/opt/bin/codex') throw new Error('ENOENT')
+    if (fixturePath(e.path) !== '/opt/bin/codex') throw new Error('ENOENT')
     return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
   })
-  on('fs.read', (_, e, next) => (e.path === `/home/u/${MODEL_FILE}` ? { value: JSON.stringify(holder.file) } : next(e)))
+  on('fs.read', (_, e, next) => (fixturePath(e.path) === `/home/u/${MODEL_FILE}` ? { value: JSON.stringify(holder.file) } : next(e)))
   on('store.get', (_, e) => ({ value: e.key === 'models.codex' ? LISTED : undefined }))
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('ui.log', () => ({ value: undefined }))

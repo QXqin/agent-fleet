@@ -10,9 +10,8 @@ type TestOn = Parameters<TestBody>[1]
 
 export const STEP = { turnId: 't1', index: 0, model: 'haiku', messageCount: 1, agentId: 'a1' }
 // The plugin folder as the engine names it: a file URL's path, without the slash before a Windows drive.
-export const ROOT = new URL('..', (import.meta as ImportMeta & { url: string }).url).pathname
-  .replace(/\/$/, '')
-  .replace(/^\/([A-Za-z]:)/, '$1')
+const root = new URL('..', (import.meta as ImportMeta & { url: string }).url).pathname.replace(/\/$/, '').replace(/^\/([A-Za-z]:)/, '$1')
+export const ROOT = /^[A-Za-z]:/.test(root) ? root.replaceAll('/', '\\') : root
 export const STUB = {
   name: 'stub',
   bin: 'stub',
@@ -42,6 +41,8 @@ export const AGENT: AgentInfo = {
 export const INSTALL = '/home/u/.claude/agent-fleet/acp/codex-acp-2.6.0'
 export const ENTRY = `${INSTALL}/node_modules/@agentclientprotocol/codex-acp/dist/index.js`
 // The package file that pins codex-acp's version, which names its install folder.
+// Windows resolves the tests' /home, /work and /opt fixtures on the current drive before fs hooks see them.
+export const fixturePath = (path: string) => path.replaceAll('\\', '/').replace(/^[A-Za-z]:(?=\/(?:home|work|opt|tmp|briefs)(?:\/|$))/, '')
 export const PIN_PATH = '/relay/codex-acp/package.json'
 export const PIN_FILE = JSON.stringify({ dependencies: { '@agentclientprotocol/codex-acp': INSTALL.split('-').at(-1) } })
 type Read = (path: string) => { value: string } | undefined
@@ -52,9 +53,9 @@ export const onRead = (on: TestOn, read: Read) => void otherReads.set(on, read)
 // A gate key file reads as its gate left it (see bottom).
 export const pinRead = (on: TestOn) =>
   on('fs.read', async (_, e, next) => {
-    const key = gateKeys.get(on)?.get(e.path)
+    const key = gateKeys.get(on)?.get(fixturePath(e.path))
     if (key !== undefined) return { value: gateLoaded.get(on) === false ? `${key}\n` : `ready ${await readyProof(key)}\n` }
-    return e.path.endsWith(PIN_PATH) ? { value: PIN_FILE } : (otherReads.get(on)?.(e.path) ?? next(e))
+    return fixturePath(e.path).endsWith(PIN_PATH) ? { value: PIN_FILE } : (otherReads.get(on)?.(fixturePath(e.path)) ?? next(e))
   })
 type Stat = (
   path: string,
@@ -136,14 +137,14 @@ export function bottom(on: TestOn, writes?: Write[] | 'reject', env: Record<stri
   gateKeys.set(on, gates)
   on('fs.write', (_, e) => {
     if (writes === 'reject') throw new Error('EROFS')
-    writes?.push({ path: e.path, text: e.text })
-    if (GATE_KEY.test(e.path)) gates.set(e.path, e.text.trim())
+    writes?.push({ path: fixturePath(e.path), text: e.text })
+    if (GATE_KEY.test(fixturePath(e.path))) gates.set(fixturePath(e.path), e.text.trim())
     return { value: undefined }
   })
   const gone: string[] = []
   removedBy.set(on, gone)
   on('fs.remove', (_, e) => {
-    gone.push(e.path)
+    gone.push(fixturePath(e.path))
     return { value: undefined }
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -151,9 +152,9 @@ export function bottom(on: TestOn, writes?: Write[] | 'reject', env: Record<stri
   node(on, version)
   // codex-acp is installed; no folder holds a project .codex.
   on('fs.stat', (_, e, next) => {
-    if (e.path === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
-    if (e.path.endsWith('/.codex')) throw new Error('ENOENT')
-    return otherStats.get(on)?.(e.path) ?? next(e)
+    if (fixturePath(e.path) === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
+    if (fixturePath(e.path).endsWith('/.codex')) throw new Error('ENOENT')
+    return otherStats.get(on)?.(fixturePath(e.path)) ?? next(e)
   })
   pinRead(on)
   // The record a1's spawn left: an agent with none would run read-only, its mode unknown.

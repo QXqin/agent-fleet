@@ -4,6 +4,7 @@ import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
 import { cachedSizes, refreshModels } from '../hooks/models'
 import { helpOf } from '../hooks/prompt'
+import { fixturePath } from './helpers'
 
 type On = Parameters<TestBody>[1]
 
@@ -146,7 +147,7 @@ function codexOnPath(on: On, store: Map<string, unknown>, listing: { exitCode: n
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   mock.env(on, { PATH: '/opt/bin', HOME: '/home/u' })
   on('fs.stat', (_, e) => {
-    if (e.path !== '/opt/bin/codex') throw new Error('ENOENT')
+    if (fixturePath(e.path) !== '/opt/bin/codex') throw new Error('ENOENT')
     return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))

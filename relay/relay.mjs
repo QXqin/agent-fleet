@@ -10569,7 +10569,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
   const roots = addDirs.length > 0 ? { additionalDirectories: addDirs } : {};
   if (addDirs.length > 0 && !init.agentCapabilities?.sessionCapabilities?.additionalDirectories)
     fail("the agent does not take additional folders (ACP additionalDirectories), so a writable line cannot be honoured");
-  const resume = process.env.RELAY_SESSION;
+  const resume = process.env.RELAY_SESSION || void 0;
   const opened = resume ? await ctx.request(methods.agent.session.load, { sessionId: resume, cwd, mcpServers: [], ...roots }).catch((error2) => {
     const message = reason(error2);
     const data = JSON.stringify(error2?.data ?? "");

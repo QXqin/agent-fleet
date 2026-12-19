@@ -104,7 +104,7 @@ test('with no listed default-tier model a first message runs with no model, unre
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await run($)
   expect(spawns).toHaveLength(1)
-  expect(spawns[0]?.env?.RELAY_MODEL).toBeUndefined()
+  expect(spawns[0]?.env?.RELAY_MODEL).toBe('')
 })
 
 test('a follow-up with no model line keeps the stored model', async ($, on) => {
@@ -162,5 +162,5 @@ test("each harness's description states how to pick a model by the work", () => 
 test('the frontier tier is the one described for work that needs judgement', () => {
   const description = descriptionOf(codex, LISTED)
   expect(description).toContain('astra (frontier, for any work that needs judgement, reasoning, design or review)')
-  for (const tier of ['luna', 'terra', 'sol']) expect(codex.tiers.about[tier]).toContain('fully specified mechanical')
+  for (const tier of ['luna', 'terra', 'sol'] as const) expect(codex.tiers.about[tier]).toContain('fully specified mechanical')
 })

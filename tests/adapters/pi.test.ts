@@ -1,7 +1,7 @@
 import type { SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 import { pi } from '../../hooks/adapters/pi'
-import { arrange, gateLoads, inboxOf, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
+import { arrange, fixturePath, gateLoads, inboxOf, isMarked, ROOT, run, runTurn, type Spawn, STEP, split } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
 
@@ -183,7 +183,7 @@ test('the session registers an agent type for each harness on PATH', async ($, o
   const seen: unknown[] = []
   mock.env(on, { PATH: '/usr/bin:/opt/pi/bin', HOME: '/home/u' })
   on('fs.stat', (_, e) => {
-    if (e.path !== '/opt/pi/bin/pi') throw new Error('ENOENT')
+    if (fixturePath(e.path) !== '/opt/pi/bin/pi') throw new Error('ENOENT')
     return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))

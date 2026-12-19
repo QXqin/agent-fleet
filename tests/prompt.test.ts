@@ -1,6 +1,5 @@
 import type { SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
-
 import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
 import { BRIEF_BYTES, descriptionOf, GUIDE_SKILL, helpOf, isAbsolutePath, nearestModels, promptOf } from '../hooks/prompt'
@@ -11,6 +10,7 @@ import {
   ENTRY,
   ENV,
   expectCodexSpawn,
+  fixturePath,
   isMarked,
   lines,
   NODE,
@@ -60,9 +60,9 @@ function arrangeReadOnly(on: TestOn, spawns: Spawn[]) {
     e.argv[0] === 'node' ? { value: NODE } : e.argv[0] === 'codex' ? { value: { ...NODE, stdout: '[]' } } : next(e),
   )
   on('fs.stat', (_, e) => {
-    if (e.path === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
-    if (e.path.endsWith('/.codex')) throw new Error('ENOENT')
-    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
+    if (fixturePath(e.path) === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
+    if (fixturePath(e.path).endsWith('/.codex')) throw new Error('ENOENT')
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: fixturePath(e.path) } }
   })
   on('fs.list', () => ({ value: [] }))
   pinRead(on)

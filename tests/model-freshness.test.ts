@@ -3,6 +3,7 @@ import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
 import { MODEL_FILE } from '../hooks/model-file'
 import { retiredIds } from '../hooks/model-freshness'
+import { fixturePath } from './helpers'
 
 type On = Parameters<TestBody>[1]
 
@@ -27,16 +28,16 @@ function session(on: On, listing: { exitCode: number; stdout: string }, checked?
   })
   mock.env(on, { PATH: '/opt/bin', HOME: '/home/u' })
   on('fs.stat', (_, e) => {
-    if (e.path !== '/opt/bin/codex') throw new Error('ENOENT')
+    if (fixturePath(e.path) !== '/opt/bin/codex') throw new Error('ENOENT')
     return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
   })
   on('fs.read', (_, e) => {
-    if (e.path === `/home/u/${MODEL_FILE}`) return { value: JSON.stringify(FILE) }
-    if (e.path === CHECKED && checked !== undefined) return { value: JSON.stringify(checked) }
+    if (fixturePath(e.path) === `/home/u/${MODEL_FILE}`) return { value: JSON.stringify(FILE) }
+    if (fixturePath(e.path) === CHECKED && checked !== undefined) return { value: JSON.stringify(checked) }
     throw new Error('ENOENT')
   })
   on('fs.write', (_, e) => {
-    writes.push({ path: e.path, text: e.text })
+    writes.push({ path: fixturePath(e.path), text: e.text })
     settle()
     return { value: undefined }
   })

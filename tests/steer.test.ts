@@ -1,11 +1,11 @@
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
-
 import {
   agentStore,
   arrange,
   bottom,
   done,
   ENV,
+  fixturePath,
   hang,
   hold,
   INBOX_FILE,
@@ -49,7 +49,7 @@ function codexWorld(on: TestOn, env: Record<string, string>, written: (write: Wr
     ],
   }))
   on('fs.write', (_, e) => {
-    written({ path: e.path, text: e.text })
+    written({ path: fixturePath(e.path), text: e.text })
     return { value: undefined }
   })
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -57,9 +57,9 @@ function codexWorld(on: TestOn, env: Record<string, string>, written: (write: Wr
   on('session.messages', () => ({ value: [] }))
   node(on)
   on('fs.stat', (_, e, next) => {
-    if (e.path.endsWith('/node_modules/@agentclientprotocol/codex-acp/dist/index.js'))
+    if (fixturePath(e.path).endsWith('/node_modules/@agentclientprotocol/codex-acp/dist/index.js'))
       return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
-    if (e.path.endsWith('/.codex')) throw new Error('ENOENT')
+    if (fixturePath(e.path).endsWith('/.codex')) throw new Error('ENOENT')
     return next(e)
   })
   pinRead(on)
@@ -258,7 +258,7 @@ test('an inbox that cannot be written means no steering, not a failed run', asyn
   arrange(on, spawns, split(lines), 0, [], 'reject')
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await run($)
-  expect(spawns[0]?.env?.RELAY_INBOX).toBeUndefined()
+  expect(spawns[0]?.env?.RELAY_INBOX).toBe('')
   expect(result.answer.endsWith('all done\n\n— answered by codex, gpt-6.1-sol')).toBe(true)
 })
 

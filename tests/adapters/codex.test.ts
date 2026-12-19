@@ -1,8 +1,14 @@
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
-
-import { CODEX_PROJECT_CONFIG_OFF_NOTE, CODEX_READ_ONLY_NOTE, CODEX_WORKER_NOTE, codexMode, codexModel } from '../../hooks/adapters/codex'
+import {
+  CODEX_PROJECT_CONFIG_OFF_NOTE,
+  CODEX_READ_ONLY_NOTE,
+  CODEX_WORKER_NOTE,
+  codex,
+  codexMode,
+  codexModel,
+} from '../../hooks/adapters/codex'
 import { WORKER_NOTE_BREAK } from '../../hooks/turn'
-import { AGENT, agentStore, inboxOf, isInbox, PIN_FILE, PIN_PATH, ROOT, runTurn, STEP, taskOf } from '../helpers'
+import { AGENT, agentStore, fixturePath, inboxOf, isInbox, PIN_FILE, PIN_PATH, ROOT, runTurn, STEP, taskOf } from '../helpers'
 
 type TestOn = Parameters<TestBody>[1]
 type Spawn = { argv: string[]; input: string | undefined; env?: Record<string, string>; cwd?: string }
@@ -109,7 +115,7 @@ function arrange(
     answered = resolve
   })
   on('fs.write', (_, e) => {
-    o.writes?.push({ path: e.path, text: e.text })
+    o.writes?.push({ path: fixturePath(e.path), text: e.text })
     if (e.text.includes('"answer"')) answered()
     return { value: undefined }
   })
@@ -134,20 +140,21 @@ function arrange(
   // The pinned codex-acp is installed unless a test says otherwise; no folder holds a .codex unless
   // a test names one.
   on('fs.stat', (_, e) => {
-    if (e.path === ENTRY) {
+    if (fixturePath(e.path) === ENTRY) {
       if (o.uninstalled) throw new Error('ENOENT')
       return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
     }
-    if (o.homeCodex && e.path.endsWith('/.codex'))
+    if (o.homeCodex && fixturePath(e.path).endsWith('/.codex'))
       return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: '/home/u/.codex' } }
-    const projectCodex = o.projectCodex === true && !e.path.startsWith('/home/u/')
-    if (e.path.endsWith('/.codex') && !projectCodex && !o.codexAt?.includes(e.path)) throw new Error('ENOENT')
-    if (e.path.endsWith('/.codex')) return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
-    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
+    const projectCodex = o.projectCodex === true && !fixturePath(e.path).startsWith('/home/u/')
+    if (fixturePath(e.path).endsWith('/.codex') && !projectCodex && !o.codexAt?.includes(fixturePath(e.path))) throw new Error('ENOENT')
+    if (fixturePath(e.path).endsWith('/.codex'))
+      return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: fixturePath(e.path) } }
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: fixturePath(e.path) } }
   })
   on('fs.list', (_, e) => ({
     value:
-      e.path === '/home/u/.claude/agent-fleet/acp'
+      fixturePath(e.path) === '/home/u/.claude/agent-fleet/acp'
         ? (o.acp ?? []).map((name) => ({
             name,
             kind: 'dir' as const,
@@ -157,7 +164,7 @@ function arrange(
           }))
         : [{ name: 'config.toml', kind: 'file' as const, size: 1, mtimeMs: 0, isLink: false }],
   }))
-  on('fs.read', (_, e) => ({ value: e.path.endsWith(PIN_PATH) ? PIN_FILE : `contents of ${e.path}` }))
+  on('fs.read', (_, e) => ({ value: fixturePath(e.path).endsWith(PIN_PATH) ? PIN_FILE : `contents of ${fixturePath(e.path)}` }))
   on('tool.call', { tool: 'AskUserQuestion' }, (_, e) => {
     if (o.answer === 'reject') throw new Error('dismissed')
     const question = e.questions[0]?.question ?? ''
@@ -171,11 +178,11 @@ function arrange(
       await o.pause.until
     }
     // Like the relay, a stream with a question waits for its answer before going on.
-    const [before, after] = (out.stdout ?? '').split(/(?<="relay":"ask"[^\n]*\n)/)
+    const [before, ...after] = (out.stdout ?? '').split(/(?<="relay":"ask"[^\n]*\n)/)
     if (before) yield { stream: 'stdout' as const, text: before }
-    if (after !== undefined) {
+    if (after.length > 0) {
       await answer
-      yield { stream: 'stdout' as const, text: after }
+      yield { stream: 'stdout' as const, text: after.join('') }
     }
     if (out.stderr) yield { stream: 'stderr' as const, text: out.stderr }
     return { value: { code: out.code ?? 0, signal: null } }
@@ -368,14 +375,14 @@ test('a read-only run whose MCP listing fails is refused, with no spawn', async 
   expect(result.answer).toContain('cannot run read-only here')
 })
 
-test('a bypass-mode run lists no MCP servers, sets no CODEX_CONFIG, and has the relay deny what codex asks', async ($, on) => {
+test('a bypass-mode run lists no MCP servers, resets CODEX_CONFIG, and has the relay deny what codex asks', async ($, on) => {
   const spawns: Spawn[] = []
   const listed: string[][] = []
   arrange(on, spawns, undefined, { mode: 'bypassPermissions', listed })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   expect(listed).toEqual([])
-  expect(spawns[0]?.env?.CODEX_CONFIG).toBeUndefined()
+  expect(spawns[0]?.env?.CODEX_CONFIG).toBe('{}')
   expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'deny' })
 })
 
@@ -759,33 +766,41 @@ for (const mode of ['default', 'acceptEdits', 'auto'] as const)
       expect(inbox).toContain(JSON.stringify({ answer: 'g-1', optionId: 'abort' }))
       expect(chunks.some((c) => c.kind === 'input' && JSON.parse(c.json).title?.startsWith('Allowed without asking'))).toBe(false)
       expect(result.answer).toContain(`codex was denied permission to:\n- run \`${command}\``)
-      expect(result.answer).toContain("fleet refused codex's git request without asking you")
-      expect(result.answer).toContain("Read the worker's diff and commit it yourself.")
+      expect(result.answer).toContain('fleet denied the request without a dialog')
+      expect(result.answer).toContain('Claude should read the diff and commit.')
     })
 
-test('a run with a folder line asks the person about a request that is not git, as before', async ($, on) => {
-  const asked: string[] = []
-  arrange(
-    on,
-    [],
-    { stdout: lines([...CAPTURED.slice(0, 3), askFor('a-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]) },
-    { asked, answer: 'No' },
-  )
-  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
-  await runTurn($)
-  expect(asked[0]).toBe(`codex wants to run \`${WRITE_OUTSIDE}\`. Allow it?`)
-})
+for (const mode of ['default', 'bypassPermissions', 'dontAsk', 'auto', 'plan'] as const)
+  test(`a scoped run denies generic and structured requests without asking in ${mode}`, async ($, on) => {
+    const asked: string[] = []
+    const spawns: Spawn[] = []
+    const generic = { ...askFor('a-1', WRITE_OUTSIDE), command: undefined, locations: [{ path: '/work/wt/.git/index' }] }
+    const events = [
+      { ...generic, kind: 'edit', title: 'Edit files' },
+      { ...generic, id: 'a-2', kind: 'other', title: 'Additional sandbox permissions' },
+      DENIED_BY_POLICY('a-3', WRITE_OUTSIDE),
+    ]
+    arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ...events, ...CAPTURED.slice(10)]) }, { asked, mode })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
+    const { result } = await runTurn($)
+    expect(asked).toEqual([])
+    expect(spawns[0]?.env).toMatchObject({ RELAY_POLICY: 'deny', CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs` })
+    expect(result.answer).toContain('REDIRECTED')
+    expect(result.answer).toContain('Edit files')
+    expect(result.answer).toContain('Additional sandbox permissions')
+    expect(result.answer).toContain(WRITE_OUTSIDE)
+    expect(result.answer).toContain('For command-line network access')
+  })
 
 test(
-  'an auto-mode run with a folder line leaves its permission profile aside, so fleet sees and refuses its git requests',
+  'an auto-mode run with a folder line leaves its permission profile aside, so the relay denies every request',
   { options: { codexAutoProfile: 'workspace-auto' } },
   async ($, on) => {
     const spawns: Spawn[] = []
     arrange(on, spawns, undefined, { mode: 'auto' })
     await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
     await runTurn($)
-    // The default mode's: the workspace sandbox, and every request past it to fleet.
-    expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'ask' })
+    expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'deny' })
     expect(spawns[0]?.input).toContain('Do not run git add, git commit or any other git write')
   },
 )
@@ -883,7 +898,7 @@ test('an auto-mode run with codexAutoProfile unset uses the default profile', as
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   expect(spawns[0]?.env).toMatchObject({ RELAY_POLICY: 'ask' })
-  expect(spawns[0]?.env).not.toHaveProperty('RELAY_AGENT_MODE')
+  expect(spawns[0]?.env).toHaveProperty('RELAY_AGENT_MODE', '')
 })
 
 test(
@@ -914,7 +929,7 @@ test('a provider/id model line runs that model on that provider of the Codex con
   await runTurn($)
   expect(JSON.parse(spawns[0]?.env?.CODEX_CONFIG ?? '{}')).toEqual({ model_provider: 'daybreak', model: 'gpt-6-sol' })
   // codex-acp refuses a model option its list lacks, so the model goes only in the session config.
-  expect(spawns[0]?.env?.RELAY_MODEL).toBeUndefined()
+  expect(spawns[0]?.env?.RELAY_MODEL).toBe('')
 })
 
 test('a read-only provider/id run keeps the MCP guard and the provider in one CODEX_CONFIG', async ($, on) => {
@@ -931,13 +946,13 @@ test('a read-only provider/id run keeps the MCP guard and the provider in one CO
   })
 })
 
-test('a model id with no slash runs on the default provider, with no CODEX_CONFIG', async ($, on) => {
+test('a model id with no slash runs on the default provider, with an empty CODEX_CONFIG', async ($, on) => {
   const spawns: Spawn[] = []
   arrange(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'model: gpt-6-luna\ngo' })
   await runTurn($)
   expect(spawns[0]?.env?.RELAY_MODEL).toBe('gpt-6-luna')
-  expect(spawns[0]?.env?.CODEX_CONFIG).toBeUndefined()
+  expect(spawns[0]?.env?.CODEX_CONFIG).toBe('{}')
 })
 
 test('a provider name with characters a Codex config name lacks is refused, with no spawn', async ($, on) => {
@@ -949,4 +964,53 @@ test('a provider name with characters a Codex config name lacks is refused, with
   expect(result.answer).toContain('codex model provider "day:break" is not a valid name')
   expect(codexModel('daybreak/')).toEqual({ error: expect.stringContaining('names no model id') })
   expect(codexModel('daybreak/gpt-6-sol')).toEqual({ provider: 'daybreak', id: 'gpt-6-sol' })
+})
+
+test('an inherited relay environment never supplies roots, session, mode, config or inbox to codex', () => {
+  const parent = {
+    RELAY_ADD_DIRS: '["/stale"]',
+    RELAY_SESSION: 'stale',
+    RELAY_MODEL: 'stale',
+    RELAY_INBOX: 'stale',
+    RELAY_CONFIG: '{"stale":"yes"}',
+    RELAY_STEER: 'prompt',
+    RELAY_POLICY: 'allow',
+    RELAY_AGENT_MODE: 'stale',
+    CODEX_CONFIG: '{"projects":{}}',
+    CODEX_PATH: 'stale',
+    FLEET_CODEX: 'stale',
+  }
+  const base = { root: ROOT, installed: ENTRY, agentId: 'a1', mode: 'default' as const, choice: {}, prompt: 'go' }
+  const clean = {
+    RELAY_ADD_DIRS: '[]',
+    RELAY_SESSION: '',
+    RELAY_MODEL: '',
+    RELAY_INBOX: '',
+    RELAY_STEER: '',
+    RELAY_CONFIG: '{}',
+    RELAY_POLICY: 'ask',
+    RELAY_AGENT_MODE: 'workspace-write',
+    CODEX_CONFIG: '{}',
+    CODEX_PATH: 'codex',
+    FLEET_CODEX: 'codex',
+  }
+  expect({ ...parent, ...codex.start(base).env }).toMatchObject(clean)
+  expect({ ...parent, ...codex.start({ ...base, session: SID }).env }).toMatchObject({ ...clean, RELAY_SESSION: SID })
+  const guard = { CODEX_CONFIG: '{"features":{"plugins":false}}' }
+  const read = codex.start({ ...base, choice: { tools: 'read' }, guard, writable: ['/ignored'] })
+  expect({ ...parent, ...read.env }).toMatchObject({
+    ...clean,
+    ...guard,
+    RELAY_AGENT_MODE: 'read-only',
+    RELAY_POLICY: 'deny',
+    CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
+  })
+  const extra = codex.start({ ...base, session: SID, writable: ['/fresh'] })
+  expect({ ...parent, ...extra.env }).toMatchObject({
+    ...clean,
+    RELAY_SESSION: SID,
+    RELAY_ADD_DIRS: '["/fresh"]',
+    RELAY_POLICY: 'deny',
+    CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
+  })
 })

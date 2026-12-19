@@ -126,3 +126,17 @@ test('a message whose text holds a line separator character goes through whole',
 test('the filter exits with the exit code of codex', () => {
   assert.equal(through('', { FAKE_CODEX_EXIT: '7' }).status, 7)
 })
+
+for (const method of ['thread/start', 'thread/resume', 'thread/fork'])
+  test(`${method} keeps the sandbox roots but removes project trust for both cwd and additional directories`, () => {
+    const roots = ['/work/wt', '/outside/evidence']
+    const config = {
+      projects: Object.fromEntries(roots.map((path) => [path, { trust_level: 'trusted' }])),
+      'projects./work/wt.trust_level': 'trusted',
+      sandbox_workspace_write: { writable_roots: roots },
+    }
+    const next = untrusted({ method, params: { cwd: roots[0], config } }).params.config
+    assert.deepEqual(next.sandbox_workspace_write.writable_roots, roots)
+    assert.ok(!('projects./work/wt.trust_level' in next))
+    for (const path of [...roots, '/work', '/outside']) assert.deepEqual(next.projects[path], UNTRUSTED)
+  })

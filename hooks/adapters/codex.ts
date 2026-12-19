@@ -30,7 +30,7 @@ export const CODEX: AcpSpec = {
   // Replaced by the installed codex-acp at each run.
   command: ['codex-acp'],
   // The person's own Codex, not the copy codex-acp bundles.
-  env: { CODEX_PATH: 'codex' },
+  env: { CODEX_PATH: 'codex', FLEET_CODEX: 'codex', CODEX_CONFIG: '{}' },
   steer: 'steering',
   modes: {
     readOnly: { agentMode: 'read-only', policy: 'deny' },
@@ -93,11 +93,11 @@ export const CODEX_WORKER_NOTE = [
   'When the task asks for commits, commit your own work in the folder you were given, and stay inside it.',
   REPORT_BLOCKS,
 ].join(' ')
-// A run with a folder or writable line: fleet refuses every git request, so the worker leaves committing alone.
+// Keep the task aligned with this turn's sandbox. The relay enforces the denial independently.
 export const CODEX_SCOPED_NOTE = [
-  'When the sandbox blocks a command you need, such as a package cache or a network call, request approval and retry.',
-  'Do not stop, and do not work around it by writing elsewhere.',
-  'Do not run git add, git commit or any other git write, and do not touch .git: leave your changes uncommitted, and the person who sent the task reads the diff and commits it.',
+  'For this message write only in the working folder and any extra folders declared for this message.',
+  'All permission requests are denied. Report blocked commands without retrying outside the sandbox.',
+  'Do not run git add, git commit or any other git write. Leave .git alone. Claude will read the diff and commit.',
   REPORT_BLOCKS,
 ].join(' ')
 // A read-only run's requests are denied, so it reports what it could not do instead of asking.
@@ -112,6 +112,8 @@ export const CODEX_PROJECT_CONFIG_OFF_NOTE = [
   "Codex did not load this project's .codex config or its AGENTS.md files for this run.",
   'Before you start, read AGENTS.md in the working folder and in each folder above it, up to the root of the repository.',
 ].join(' ')
+
+const untrusted = (root: string) => ({ CODEX_PATH: `${root}/relay/codex-untrusted.mjs` })
 
 export const codex = {
   name: 'codex',
@@ -169,7 +171,7 @@ export const codex = {
     folder: '.codex',
     harmless: [],
     own: true,
-    env: (root) => ({ CODEX_PATH: `${root}/relay/codex-untrusted.mjs` }),
+    env: untrusted,
   },
   // MCP servers run outside Codex's sandbox (openai/codex#7635), so a read-only run lists them and
   // switches each off, with plugins, in the session config codex-acp merges (CODEX_CONFIG).
@@ -189,14 +191,13 @@ export const codex = {
       }
     },
   },
-  // Its writable roots (ACP additionalDirectories), each with its top-level .git, a worktree's gitdir
-  // included, kept read-only by Codex's sandbox.
   writableFolders: true,
-  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile: profile, writable }) => {
-    // A run with a folder or writable line sends every request past its sandbox to fleet, which refuses
-    // each git request: in auto mode too, where a permission profile's own approver could allow a commit.
-    const autoProfile = choice.folder !== undefined || (writable?.length ?? 0) > 0 ? undefined : profile
-    const readOnly = codexMode(choice, mode, autoProfile).agentMode === 'read-only'
+  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable }) => {
+    // A profile can approve before the relay sees a request. Use workspace-write and deny at the
+    // relay in every mode, keeping the stricter read-only mode when it applies.
+    const scoped = choice.folder !== undefined || !!writable?.length
+    const spec = scoped ? { ...CODEX, modes: { ...CODEX.modes, default: CODEX.modes.bypassPermissions } } : codexSpec(autoProfile)
+    const readOnly = acpMode(spec, choice.tools === 'read', mode).agentMode === 'read-only'
     // Fail closed: without the guard, MCP servers would run outside the read-only sandbox.
     if (readOnly && guard === undefined) throw new Error('codex cannot prove read-only without its MCP guard')
     if (installed === undefined) throw new Error('codex-acp is not installed')
@@ -204,7 +205,7 @@ export const codex = {
     if ('error' in chosen) throw new Error(chosen.error)
     const { provider, id } = chosen
     const env = sessionConfig(readOnly ? guard : undefined, provider, id)
-    return acpStart(codexSpec(autoProfile), {
+    return acpStart(spec, {
       root,
       prompt,
       readOnly: choice.tools === 'read',
@@ -215,7 +216,8 @@ export const codex = {
       ...(provider ? {} : { model: id }),
       thinking: choice.thinking,
       command: ['node', installed],
-      ...(env ? { env } : {}),
+      // codex-acp trusts cwd and every additional directory, even on resume. Override the whole table.
+      env: { ...env, ...(scoped ? untrusted(root) : {}) },
       // A read-only run writes nowhere: begin drops the lines, and this keeps it so.
       ...(readOnly || !writable?.length ? {} : { writable }),
     })

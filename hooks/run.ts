@@ -3,7 +3,6 @@ import type { Choice } from '../types'
 import type { Norm } from './acp/norm'
 import type { Mark } from './acp/steps'
 import type { Adapter, Ask, Mode } from './adapter'
-import { touchesGit } from './adapters/git-writes'
 import { closeChildren, route } from './children'
 import { type Gate, goProof, randomHex, readyProof, writeMarker } from './gate'
 import { privateFolder, sweep } from './private'
@@ -107,7 +106,7 @@ type RunState = {
   compacted: boolean // a /compact prompt that compacted and said nothing has the compaction as its answer
   readonly asks: Ask[]
   readonly allowed: Ask[] // allowed by the adapter without asking, answer not yet written
-  readonly refused: Ask[] // refused by fleet without asking (a git request in a scoped run), answer not yet written
+  readonly refused: Ask[] // refused by fleet without asking (a scoped run), answer not yet written
   readonly unanswered: Map<string, string> // asked and not yet answered, by ask id: a run that ends first was denied them
   readonly denied: string[]
   readonly open: Set<string> // calls announced and not yet reported done
@@ -117,9 +116,8 @@ type RunState = {
   readonly did: Activity
   readonly calls: Map<string, { readonly kind: string; readonly paths: readonly string[] }> // open calls, for their end
 }
-// Said once in the answer of a scoped run whose git request fleet refused.
-const GIT_STAYS = (name: string) =>
-  `fleet refused ${name}'s git request without asking you: a run with a folder: or writable: line leaves git's records read-only, so its changes stay uncommitted. Read the worker's diff and commit it yourself.`
+const SCOPED_DENIAL =
+  'fleet denied the request without a dialog. This run may write only in its working folder and declared writable folders. Claude should read the diff and commit. For command-line network access, start a separate agent without folder: or writable:.'
 
 type Context = {
   readonly w: World
@@ -127,8 +125,6 @@ type Context = {
   readonly adapter: Adapter
   readonly type: string
   readonly inbox?: Inbox
-  // A run given a folder or writable folders: no question is allowed unasked, and every git request, or one
-  // that names a .git folder, is refused unasked, whatever the permission mode.
   readonly scoped?: boolean
 }
 
@@ -175,13 +171,13 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       return closeOpen(s, 'interrupted')
     case 'ask': {
       const { ask } = event
-      if (c.scoped && touchesGit(ask)) {
+      if (c.scoped) {
         s.refused.push(ask)
         s.denied.push(requestOf(ask))
-        s.notices.push(GIT_STAYS(c.adapter.name))
+        s.notices.push(SCOPED_DENIAL)
         return []
       }
-      if (c.inbox && !c.scoped && ask.options.some((o) => o.kind === 'allow_once') && c.adapter.allowsUnasked?.(ask)) {
+      if (c.inbox && ask.options.some((o) => o.kind === 'allow_once') && c.adapter.allowsUnasked?.(ask)) {
         s.allowed.push(ask)
         // A step of its own, so the person sees what fleet allowed for them.
         const id = `allowed-${ask.id}`
@@ -195,6 +191,7 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       return []
     }
     case 'denied':
+      if (c.scoped) s.notices.push(SCOPED_DENIAL)
       s.denied.push(requestOf(event.ask))
       return []
     case 'notice':

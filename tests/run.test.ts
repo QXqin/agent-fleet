@@ -12,6 +12,7 @@ import {
   ENTRY,
   ENV,
   expectCodexSpawn,
+  fixturePath,
   hang,
   isMarked,
   lines,
@@ -41,9 +42,9 @@ const context = (used: number) => ({ sessionId: SID, update: { used, size: 47500
 function codexReady(on: On) {
   pinRead(on)
   on('fs.stat', (_, e) => {
-    if (e.path === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
-    if (e.path.endsWith('/.codex')) throw new Error('ENOENT')
-    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: e.path } }
+    if (fixturePath(e.path) === ENTRY) return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false } }
+    if (fixturePath(e.path).endsWith('/.codex')) throw new Error('ENOENT')
+    return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: fixturePath(e.path) } }
   })
   on('process.run', (_, e, next) => {
     if (e.argv[0] === 'node') return { value: NODE }
