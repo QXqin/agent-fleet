@@ -382,16 +382,59 @@ test('only a complete scan can pass at the depth, count and time limits', async 
   expect('error' in result && result.error).toContain('timed out')
 })
 
-for (const report of ['', 'last answer'])
-  test(`a pre-upgrade pi turn locks its implicit folder with report ${JSON.stringify(report)} and no session`, async ($, on) => {
+for (const harness of ['codex', 'pi']) {
+  for (const [why, text, answer] of [
+    ['a missing folder', 'folder: /work/gone\ngo', 'no folder is there'],
+    ['a temporary folder', 'folder: /tmp/wt\ngo', 'system temporary folder'],
+    [
+      'a model error',
+      harness === 'codex' ? 'model: provider/\ngo' : 'model: two words\ngo',
+      harness === 'codex' ? 'names no model id' : 'expected one whitespace-free value',
+    ],
+    ['fleet-help', 'fleet-help', `${harness} prompt lines`],
+  ] as const)
+    test(`${harness} accepts a corrected first folder after ${why} and then locks it`, async ($, on) => {
+      const spawns: Spawn[] = []
+      const store = arrange(on, spawns, split(harness === 'pi' ? piLines : lines))
+      store.seed('a1', { harness })
+      places(on, { [WORKTREE]: WORKTREE, [LOCKS]: LOCKS, '/tmp/wt': '/tmp/wt' })
+      await $.turn.start({ turnId: 't1', agentId: 'a1', text })
+      const first = (await run($)).result.answer
+      expect(first).toContain(answer)
+      expect(store.record('a1')?.report).toBe(first)
+      expect(store.record('a1')?.folderLocked).toBe(false)
+      expect(spawns).toHaveLength(0)
+      await $.turn.start({ turnId: 't2', agentId: 'a1', text: `folder: ${WORKTREE}\ngo` })
+      const retry = await run($, { ...STEP, turnId: 't2', messageCount: 2 })
+      expect(retry.result.answer).toContain(harness === 'pi' ? 'pi finished' : 'all done')
+      expect(spawns[0]?.cwd).toBe(WORKTREE)
+      expect(store.record('a1')?.folderLocked).toBe(true)
+      await $.turn.start({ turnId: 't3', agentId: 'a1', text: `folder: ${LOCKS}\ngo` })
+      expect((await run($, { ...STEP, turnId: 't3', messageCount: 3 })).result.answer).toContain(`works in ${WORKTREE}`)
+      expect(spawns).toHaveLength(1)
+    })
+
+  test(`${harness} can set its first folder after reloading a refused turn`, async ($, on) => {
     const spawns: Spawn[] = []
-    const store = arrange(on, spawns, split(piLines))
-    store.seed('a1', { harness: 'pi', report })
+    const store = arrange(on, spawns, split(harness === 'pi' ? piLines : lines))
+    store.seed('a1', { harness, folderLocked: false, report: 'no folder is there' })
     places(on)
     await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\ngo` })
-    expect((await run($)).result.answer).toContain("an agent's folder is set by its first message")
-    expect(spawns).toEqual([])
+    await run($)
+    expect(spawns[0]?.cwd).toBe(WORKTREE)
   })
+
+  for (const report of ['', 'last answer'])
+    test(`a pre-upgrade ${harness} turn locks its implicit folder with report ${JSON.stringify(report)} and no session`, async ($, on) => {
+      const spawns: Spawn[] = []
+      const store = arrange(on, spawns, split(harness === 'pi' ? piLines : lines))
+      store.seed('a1', { harness, report })
+      places(on)
+      await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\ngo` })
+      expect((await run($)).result.answer).toContain("an agent's folder is set by its first message")
+      expect(spawns).toEqual([])
+    })
+}
 
 const metadata = [
   { name: 'HEAD', kind: 'file' },

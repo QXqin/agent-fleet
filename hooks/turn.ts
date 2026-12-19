@@ -236,6 +236,12 @@ export async function* turnStep(w: World, $: Engine, e: Step, next: Parameters<S
   return yield* pump(w, started, e, next.signal, joining($, agentId, e.turnId))
 }
 
+// Older pi records have no session or lock bit. Even an unfinished run saved an empty report.
+// Capture the lock before saving a refusal, so its report never counts as a first run.
+function folderLocked(record: AgentRecord): boolean {
+  return record.choice?.folder !== undefined || record.session !== undefined || (record.folderLocked ?? record.report !== undefined)
+}
+
 // A refusal is the turn's answer, as a run's is: handed back when the agent hands back, and replayed by a
 // later step of the turn.
 async function* refuse(
@@ -250,7 +256,7 @@ async function* refuse(
 ): AsyncGenerator<TurnStepChunk, TurnStepResult> {
   const handback = await handbackOf($, agentId, record).catch(() => record.handback)
   turn.done = true
-  await updateRecord(w, $, agentId, { report: refused, handedBack: handback })
+  await updateRecord(w, $, agentId, { folderLocked: folderLocked(record), report: refused, handedBack: handback })
   if (handback) return yield* deliver(adapter.name, e, 0, refused, null)
   return yield* respond(e, textChunks(refused), refused)
 }
@@ -352,15 +358,7 @@ async function prepare(
     (adapter.toolsPerMessage !== undefined
       ? messagesTools(adapter, turn.parts ?? [turn.prompt]) === readOnlyTools(adapter)
       : (asked.tools ?? held?.tools) === readOnlyTools(adapter))
-  // Older pi records have no session or lock bit. Even an unfinished turn saved an empty report.
-  const places = await placesOf(
-    $,
-    adapter,
-    asked,
-    held?.folder,
-    !!record.folderLocked || held?.folder !== undefined || record.session !== undefined || record.report !== undefined,
-    readOnlyRun,
-  )
+  const places = await placesOf($, adapter, asked, held?.folder, folderLocked(record), readOnlyRun)
   if ('error' in places) return `${places.error}\n\n${helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))}`
 
   // A harness whose tools line holds for one message keeps none: not this message's, and not one an
