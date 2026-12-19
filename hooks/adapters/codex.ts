@@ -30,7 +30,7 @@ export const CODEX: AcpSpec = {
   // Replaced by the installed codex-acp at each run.
   command: ['codex-acp'],
   // The person's own Codex, not the copy codex-acp bundles.
-  env: { CODEX_PATH: 'codex', FLEET_CODEX: 'codex', CODEX_CONFIG: '{}' },
+  env: { CODEX_PATH: 'codex', FLEET_CODEX: 'codex' },
   steer: 'steering',
   modes: {
     readOnly: { agentMode: 'read-only', policy: 'deny' },

@@ -368,15 +368,21 @@ test("a notice from the run an interrupt replaced still ends the turn's answer, 
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const pending = runTurn($)
   await clock.settle()
-  await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'also do B', tool_use_id: 's' })
-  const sent = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'interrupt: stop and do C', tool_use_id: 'i' })
+  const sent = await $.tool.call({
+    tool: 'SendMessage',
+    to: 'a1',
+    message: 'interrupt: model: bogus\ntools: read\nbrief: /missing.md\nstop and do C',
+    tool_use_id: 'i',
+  })
   expect(sent.result).toEqual({
     success: true,
     message: 'Interrupting the running codex agent: it stops its current step, then takes this message.',
   })
-  expect(writes.find((w) => w.text.includes('"interrupt"'))?.text.split('\n')).toContain(JSON.stringify({ interrupt: 'stop and do C' }))
+  expect(writes.some((w) => w.text.includes('"interrupt"'))).toBe(true)
   const { result } = await pending
   expect(spawns).toHaveLength(2)
+  expect(spawns[1]?.input).toBe('model: bogus\ntools: read\nbrief: /missing.md\nstop and do C')
+  expect(spawns[1]?.env?.RELAY_AGENT_MODE).toBe('workspace-write')
   expect(result.answer.split(NOTICE.message)).toHaveLength(2)
 })
 
@@ -413,13 +419,17 @@ test('an interrupt that lands after codex finished keeps the answer and names th
   expect(result.answer).toContain('too late')
 })
 
-for (const [replacement, expected] of [
+for (const [replacement, expected, first = 'folder: /work/wt\nwritable: /work/old\ngo'] of [
   ['next', []],
+  ['writable: /work/new\nnext', ['/work/new'], 'go'],
+  ['next', [], 'writable: /work/old\ngo'],
   ['writable: /work/new\nnext', ['/work/new']],
   ['folder: /work/other\nnext', undefined],
   ['writable: relative\nnext', undefined],
+  ['writable: /work/GIT~1\nnext', undefined],
+  ['writable: /work/.git\nnext', undefined],
 ] as const)
-  test(`an acknowledged interrupt rechecks ${JSON.stringify(replacement)} before resuming even with a partial answer`, async ($, on) => {
+  test(`after ${JSON.stringify(first)}, an interrupt checks ${JSON.stringify(replacement)} before resuming even with a partial answer`, async ($, on) => {
     const clock = mock.clock(on)
     const spawns: Spawn[] = []
     const writes: Write[] = []
@@ -436,35 +446,45 @@ for (const [replacement, expected] of [
       if (spawns.length === 1) {
         yield { stream: 'stdout' as const, text: `${[...START, say('m1', 'partial')].map((e) => JSON.stringify(e)).join('\n')}\n` }
         await sent
-        yield { stream: 'stdout' as const, text: '{"relay":"restart"}\n{"relay":"done","stopReason":"cancelled"}\n' }
+        if (expected) yield { stream: 'stdout' as const, text: '{"relay":"restart"}\n{"relay":"done","stopReason":"cancelled"}\n' }
+        else yield* split(lines)
       } else yield* split(lines)
       return { value: { code: 0, signal: null } }
     })
-    await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\nwritable: /work/old\ngo' })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: first })
     const pending = runTurn($)
     await clock.settle()
-    expect(spawns[0]?.env?.RELAY_ADD_DIRS).toBe('["/work/old"]')
+    expect(spawns[0]?.env?.RELAY_ADD_DIRS).toBe(first === 'go' ? '[]' : '["/work/old"]')
     const before = writes.length
-    for (const message of ['ordinary steer', 'folder: /work/wt\nok', 'tools: write\ncodex-writable: /work/other\nedit']) {
+    for (const message of [
+      ...(first === 'go' ? [] : ['ordinary steer']),
+      'folder: /work/wt\nok',
+      'tools: write\ncodex-writable: /work/other\nedit',
+    ]) {
       const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message, tool_use_id: 's' })
       expect(reply.result).toMatchObject({ success: false, message: expect.stringContaining('separate follow-up') })
     }
     expect(writes).toHaveLength(before)
-    await $.tool.call({ tool: 'SendMessage', to: 'a1', message: `interrupt: ${replacement}`, tool_use_id: 'i' })
+    const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: `interrupt: ${replacement}`, tool_use_id: 'i' })
+    if (!expected) expect(writes).toHaveLength(before)
+    else if (first === 'go') expect(JSON.parse(writes.at(-1)?.text ?? '{}')).toEqual({ interrupt: replacement, restart: true })
     release()
     const { result } = await pending
     if (!expected) {
       expect(spawns).toHaveLength(1)
-      expect(result.answer).toContain('Invalid codex prompt line')
+      expect(reply.result).toMatchObject({ success: false, message: expect.stringContaining('Invalid codex prompt line') })
+      expect(result.answer).toContain('all done')
       return
     }
     expect(spawns).toHaveLength(2)
-    expect(spawns[1]?.cwd).toBe('/work/wt')
+    const folder = first.startsWith('folder:')
+    const scoped = folder || expected.length > 0
+    expect(spawns[1]?.cwd).toBe(folder ? '/work/wt' : undefined)
     expect(spawns[1]?.env).toMatchObject({
       RELAY_SESSION: SID,
       RELAY_ADD_DIRS: JSON.stringify(expected),
-      RELAY_POLICY: 'deny',
-      FLEET_WORKSPACE: 'untrusted',
+      RELAY_POLICY: scoped ? 'deny' : 'ask',
+      FLEET_WORKSPACE: scoped ? 'untrusted' : 'reset',
     })
     expect(taskOf(spawns[1]?.input)).toBe('next')
     expect(result.answer).toContain('all done')
@@ -490,4 +510,45 @@ test('directory headers cannot steer a running ordinary codex agent, including a
   expect(writes).toHaveLength(before)
   await clock.advance(30 * 60 * 1000)
   await pending
+})
+
+test('a writable interrupt after an ordinary interrupt reopens with only the new message', async ($, on) => {
+  const clock = mock.clock(on)
+  const spawns: Spawn[] = []
+  const writes: Write[] = []
+  bottom(on, writes)
+  on('session.messages', () => ({ value: [] }))
+  onStat(on, (path) => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: path } }))
+  on('fs.list', () => ({ value: [] }))
+  let first!: () => void
+  let second!: () => void
+  const ordinary = new Promise<void>((resolve) => {
+    first = resolve
+  })
+  const scoped = new Promise<void>((resolve) => {
+    second = resolve
+  })
+  on('process.spawn', async function* (_, e) {
+    spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+    if (spawns.length === 1) {
+      yield { stream: 'stdout' as const, text: `${START.map((e) => JSON.stringify(e)).join('\n')}\n` }
+      await ordinary
+      yield { stream: 'stdout' as const, text: '{"relay":"interrupted"}\n{"relay":"steered"}\n' }
+      await scoped
+      yield { stream: 'stdout' as const, text: '{"relay":"restart"}\n' }
+    } else yield* split(lines)
+    return { value: { code: 0, signal: null } }
+  })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const pending = runTurn($)
+  await clock.settle()
+  await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'interrupt: tools: read\nlook', tool_use_id: 'i1' })
+  first()
+  await clock.settle()
+  await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'interrupt: writable: /work/new\nedit', tool_use_id: 'i2' })
+  second()
+  expect((await pending).result.answer).toContain('all done')
+  expect(spawns).toHaveLength(2)
+  expect(spawns[1]?.env).toMatchObject({ RELAY_SESSION: SID, RELAY_ADD_DIRS: '["/work/new"]', RELAY_POLICY: 'deny' })
+  expect(taskOf(spawns[1]?.input)).toBe('edit')
 })

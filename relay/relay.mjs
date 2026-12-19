@@ -10497,6 +10497,17 @@ if (WINDOWS) {
       `fleet could not hold this run in a Windows job object (${held.why}), so a process the harness starts and leaves running may outlive the run.`
     );
 }
+if (process.env.FLEET_WORKSPACE && process.env.CODEX_CONFIG) {
+  try {
+    const config2 = JSON.parse(
+      process.env.CODEX_CONFIG,
+      (key, value) => (key === "writable_roots" || key.endsWith(".writable_roots")) && Array.isArray(value) ? void 0 : value
+    );
+    process.env.CODEX_CONFIG = JSON.stringify(config2);
+  } catch {
+    fail("cannot check writable roots in CODEX_CONFIG: invalid JSON");
+  }
+}
 var agent = spawn2(bin, args, { stdio: ["pipe", "pipe", "inherit"], detached: !WINDOWS, windowsHide: true });
 agentPid = agent.pid;
 agent.on("error", (error2) => fail(`could not start ${bin}: ${error2.message}`));
@@ -10611,7 +10622,8 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
   if (current && "currentValue" in current && typeof current.currentValue === "string")
     out({ relay: "model", name: current.currentValue });
   const queue = [prompt];
-  let interrupted = false;
+  let interrupt;
+  let restart = false;
   let last;
   const promptDone = (r) => (
     // Not in the stable type, but codex-acp and opencode send it.
@@ -10630,7 +10642,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
   };
   let extensionSteers = Promise.resolve();
   const steerByExtension = (text) => extensionSteers = extensionSteers.then(async () => {
-    if (!busy || interrupted) return void queue.push(text);
+    if (!busy || interrupt !== void 0) return void queue.push(text);
     const r = await ctx.request("_session/steering", prompted(text)).catch((error2) => refused(text, error2));
     if (r === void 0) return;
     if (r.outcome === "injected") return void out({ relay: "steered" });
@@ -10665,14 +10677,18 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
         if (!line.trim()) continue;
         const value = JSON.parse(line);
         if (typeof value === "string") {
-          if (busy && !interrupted && process.env.RELAY_STEER) steer(value);
+          if (busy && interrupt === void 0 && process.env.RELAY_STEER) steer(value);
           else queue.push(value);
         } else if (typeof value === "object" && value !== null && "answer" in value) {
           const { answer, optionId } = value;
           asked.get(answer)?.(optionId ?? null);
           asked.delete(answer);
         } else if (typeof value === "object" && value !== null && "interrupt" in value) {
-          interrupted = true;
+          const text2 = String(value.interrupt);
+          interrupt = interrupt === void 0 ? text2 : `${interrupt}
+
+${text2}`;
+          restart ||= addDirs.length > 0 || process.env.FLEET_WORKSPACE === "untrusted" || "restart" in value && value.restart === true;
           for (const [id, answerIt] of asked) {
             answerIt(null);
             asked.delete(id);
@@ -10682,7 +10698,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
       }
       offset = end + 1;
     }, 300).unref();
-  while (!interrupted && (queue.length > 0 || steering.size > 0)) {
+  while (!restart && (queue.length > 0 || steering.size > 0)) {
     if (queue.length === 0) {
       await Promise.all(steering);
       continue;
@@ -10695,8 +10711,13 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
     busy = false;
     last = r;
     promptDone(r);
+    if (interrupt !== void 0 && !restart) {
+      out({ relay: "interrupted" });
+      queue.unshift(interrupt);
+      interrupt = void 0;
+    }
   }
-  if (interrupted) out({ relay: "restart" });
+  if (restart) out({ relay: "restart" });
   return last;
 });
 out({ relay: "done", stopReason: result?.stopReason ?? null });

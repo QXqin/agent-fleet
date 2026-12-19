@@ -101,6 +101,7 @@ const INTERRUPTS: [string, string[], string, boolean][] = [
   ['tools: write\nedit', [], 'interrupt: review', false],
   ['tools: write\nedit', [], 'interrupt: tools: read\nreview', false],
   ['look', [], 'interrupt: tools: write\nedit', true],
+  ['look', [], 'interrupt: model: other\nbrief: /missing.md\ntools: write\nedit', true],
   ['tools: write\nedit', ['tools: write\nand b'], 'interrupt: tools: write\nand c', true],
   ['tools: write\nedit', ['only look at b'], 'interrupt: tools: write\nand c', false],
 ]
@@ -109,7 +110,7 @@ for (const [first, steers, interrupt, restartMarked] of INTERRUPTS)
     const clock = mock.clock(on)
     const spawns: Spawn[] = []
     const writes: Write[] = []
-    piWorld(on, spawns, writes)
+    const store = piWorld(on, spawns, writes)
     await $.turn.start({ turnId: 't1', agentId: 'a1', text: first })
     const pending = runTurn($)
     await clock.settle()
@@ -118,6 +119,8 @@ for (const [first, steers, interrupt, restartMarked] of INTERRUPTS)
     const { result } = await pending
     expect(spawns).toHaveLength(2)
     expect(isMarked(spawns[1]?.input)).toBe(restartMarked)
+    expect(spawns[1]?.input).toContain(interrupt.slice('interrupt: '.length))
+    expect(store.record('a1')?.choice?.model).toBeUndefined()
     expect(result.answer).toContain('done')
   })
 
@@ -147,7 +150,12 @@ test('pi rejects folder and writable headers on live steers before writing a mar
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const pending = runTurn($)
   await clock.settle()
-  for (const message of ['tools: write\npi-folder: /work/other\ngo', 'writable: /work/other\ngo']) {
+  for (const message of [
+    'tools: write\npi-folder: /work/other\ngo',
+    'writable: /work/other\ngo',
+    'interrupt: pi-folder: relative\ngo',
+    'interrupt: writable: relative\ngo',
+  ]) {
     const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message, tool_use_id: 's' })
     expect(reply.result).toMatchObject({ success: false })
   }

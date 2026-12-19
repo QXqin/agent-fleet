@@ -18,6 +18,7 @@ export type Inbox = {
   steers: string[]
   interrupts: string[]
   extra?: boolean // a queued steer would otherwise run with the previous prompt's writable roots
+  checkFolders?: (text: string) => Promise<string | undefined>
   interrupt?: string
   gate?: Pick<Gate, 'key'> & { readonly plan: boolean; readonly adapter: PromptAdapter }
   writing?: Promise<void>
@@ -112,9 +113,16 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
 export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean | string> {
   if (inbox.closed) throw new Error('its run has ended')
   const asked = INTERRUPT.test(message) ? message.replace(INTERRUPT, '') : undefined
+  const folders = asked !== undefined && hasFolderLine(asked, inbox.name)
   if (asked === undefined && (inbox.extra || hasFolderLine(message, inbox.name)))
     return 'This steer was not delivered. A running agent cannot change or renew folder permissions. Send an interrupt: or a separate follow-up with the folders for that message.'
   if (asked !== undefined) {
+    if (folders) {
+      if (!inbox.checkFolders) return 'The folder check is unavailable. Send the message as a follow-up.'
+      const error = await inbox.checkFolders(asked)
+      if (error) return error
+      if (inbox.closed) return 'The run finished during the folder check. Send the message as a follow-up.'
+    }
     inbox.interrupts.push(asked)
     inbox.interrupt = inbox.interrupt === undefined ? asked : `${inbox.interrupt}\n\n${asked}`
   } else inbox.steers.push(message)
@@ -128,7 +136,10 @@ export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, messag
         : message
     // Taken before the write: a typed message and a SendMessage at once would otherwise drop one another.
     if (inbox.closed) return
-    inbox.lines = [...inbox.lines, JSON.stringify(asked === undefined ? marked : { interrupt: asked })]
+    inbox.lines = [
+      ...inbox.lines,
+      JSON.stringify(asked === undefined ? marked : { interrupt: asked, ...(folders ? { restart: true } : {}) }),
+    ]
     await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join(''))
   })
   inbox.writing = done.catch(() => undefined)

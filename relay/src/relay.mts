@@ -4,8 +4,8 @@
 // Usage: node relay.mjs -- <agent command...>, with the prompt on stdin.
 // Env:
 //   RELAY_INBOX       file of JSON lines the plugin appends: a string steers the running prompt (see
-//                     RELAY_STEER) or queues a follow-up, {"interrupt": text} cancels the turn so the plugin runs text
-//                     next, {"answer": id, "optionId": id|null} answers a question
+//                     RELAY_STEER) or queues a follow-up, {"interrupt": text} cancels and reprompts
+//                     (restart: true hands a folder change back to fleet), {"answer": id, "optionId": id|null} answers a question
 //   RELAY_STEER       how a string reaches a running prompt: steering (codex-acp's _session/steering), prompt
 //                     (a second session/prompt, which opencode takes at its next step); unset: queued
 //   RELAY_SESSION     a session to resume (session/load)
@@ -191,6 +191,19 @@ if (WINDOWS) {
     )
 }
 
+// codex-acp merges inherited writable_roots with ACP additionalDirectories. Strip just those
+// roots, including dotted overrides, before the merge. Leave ordinary sessions' environment alone.
+if (process.env.FLEET_WORKSPACE && process.env.CODEX_CONFIG) {
+  try {
+    const config: unknown = JSON.parse(process.env.CODEX_CONFIG, (key, value: unknown) =>
+      (key === 'writable_roots' || key.endsWith('.writable_roots')) && Array.isArray(value) ? undefined : value,
+    )
+    process.env.CODEX_CONFIG = JSON.stringify(config)
+  } catch {
+    fail('cannot check writable roots in CODEX_CONFIG: invalid JSON')
+  }
+}
+
 // Its own process group, so a stop also reaches what it started; on Windows, a plain child in the job.
 const agent = spawn(bin as string, args, { stdio: ['pipe', 'pipe', 'inherit'], detached: !WINDOWS, windowsHide: true })
 agentPid = agent.pid
@@ -339,7 +352,8 @@ const result = await acp
       out({ relay: 'model', name: current.currentValue })
 
     const queue = [prompt]
-    let interrupted = false
+    let interrupt: string | undefined
+    let restart = false
     let last: acp.PromptResponse | undefined
     const promptDone = (r: acp.PromptResponse) =>
       // Not in the stable type, but codex-acp and opencode send it.
@@ -362,7 +376,7 @@ const result = await acp
     const steerByExtension = (text: string) =>
       (extensionSteers = extensionSteers.then(async () => {
         // The prompt ended, or is being interrupted, while this one waited.
-        if (!busy || interrupted) return void queue.push(text)
+        if (!busy || interrupt !== undefined) return void queue.push(text)
         const r = await ctx
           .request<{ outcome?: string }>('_session/steering', prompted(text))
           .catch((error: unknown) => refused(text, error))
@@ -405,14 +419,16 @@ const result = await acp
           const value = JSON.parse(line) as unknown
           if (typeof value === 'string') {
             // Not into a turn an interrupt is cancelling.
-            if (busy && !interrupted && process.env.RELAY_STEER) steer(value)
+            if (busy && interrupt === undefined && process.env.RELAY_STEER) steer(value)
             else queue.push(value)
           } else if (typeof value === 'object' && value !== null && 'answer' in value) {
             const { answer, optionId } = value as { answer: string; optionId?: string | null }
             asked.get(answer)?.(optionId ?? null)
             asked.delete(answer)
           } else if (typeof value === 'object' && value !== null && 'interrupt' in value) {
-            interrupted = true
+            const text = String(value.interrupt)
+            interrupt = interrupt === undefined ? text : `${interrupt}\n\n${text}`
+            restart ||= addDirs.length > 0 || process.env.FLEET_WORKSPACE === 'untrusted' || ('restart' in value && value.restart === true)
             // An unanswered question would hold the turn open past the cancel.
             for (const [id, answerIt] of asked) {
               answerIt(null)
@@ -424,7 +440,7 @@ const result = await acp
         offset = end + 1
       }, 300).unref()
 
-    while (!interrupted && (queue.length > 0 || steering.size > 0)) {
+    while (!restart && (queue.length > 0 || steering.size > 0)) {
       if (queue.length === 0) {
         await Promise.all(steering)
         continue
@@ -438,10 +454,15 @@ const result = await acp
       busy = false
       last = r
       promptDone(r)
+      if (interrupt !== undefined && !restart) {
+        out({ relay: 'interrupted' })
+        queue.unshift(interrupt)
+        interrupt = undefined
+      }
     }
     // additionalDirectories are fixed for the life of this connection. Only the plugin can validate
     // the replacement message and reopen the session with its own roots, mode and trust settings.
-    if (interrupted) out({ relay: 'restart' })
+    if (restart) out({ relay: 'restart' })
     return last
   })
 

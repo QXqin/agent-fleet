@@ -289,8 +289,11 @@ test('the scoped worker note follows permissions, leaving slash commands and emp
   expect(spawns[2]?.env).toMatchObject({ FLEET_WORKSPACE: 'reset', RELAY_POLICY: 'ask', RELAY_ADD_DIRS: '[]' })
   expect(spawns[2]?.input).toBe('/compact')
   expect(spawns[3]?.input).toBe('')
+  expect(spawns[3]?.env?.FLEET_WORKSPACE).toBe('reset')
   expect(spawns[4]?.input).toContain('commit your own work')
   expect(spawns[5]?.input).toBe('again')
+  expect(spawns[5]?.env?.FLEET_WORKSPACE).toBe('')
+  expect(spawns[5]?.env?.CODEX_CONFIG).toBeUndefined()
 })
 
 for (const key of ['folder', 'writable'])

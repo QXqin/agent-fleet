@@ -27,6 +27,7 @@ export const notActivePrompt = (name: string) =>
 // and nextParts the messages it is made of, each as sent, for a harness that reads each one's tools line.
 export type RunResult = {
   aborted: boolean
+  completed?: boolean // a successful turn has replaced any previous workspace roots
   signed: string
   usage: TurnUsage | null
   block: number
@@ -172,7 +173,10 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       return closeOpen(s, 'interrupted')
     case 'interrupted':
       // The harness ran the interrupt itself: nothing for the core to rerun or call undelivered.
-      if (c.inbox) c.inbox.interrupt = undefined
+      if (c.inbox) {
+        c.inbox.interrupt = undefined
+        c.inbox.interrupts.length = 0
+      }
       return closeOpen(s, 'interrupted')
     case 'ask': {
       const { ask } = event
@@ -581,5 +585,5 @@ export async function* run(
     writer: s.writer,
   })
   yield* done.chunks
-  return { aborted: false, signed: done.signed, usage: done.usage, block: s.writer.index + 1 }
+  return { aborted: false, completed: !failure && !stopped, signed: done.signed, usage: done.usage, block: s.writer.index + 1 }
 }

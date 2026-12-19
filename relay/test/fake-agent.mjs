@@ -32,10 +32,10 @@ await acp
     opened = { cwd: ctx.params.cwd, additionalDirectories: ctx.params.additionalDirectories, sessionId: ctx.params.sessionId }
     return {}
   })
+  .onRequest(acp.methods.agent.session.setMode, () => ({}))
   .onNotification(acp.methods.agent.session.cancel, () => cancel?.())
   .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
-    if (process.env.FAKE_INTERRUPT) {
-      if (cancel) throw acp.RequestError.internalError({ details: 'the cancelled session received another prompt' })
+    if (process.env.FAKE_INTERRUPT && !cancel) {
       writeFileSync(process.env.FAKE_INTERRUPT, JSON.stringify(opened))
       return new Promise((resolve) => {
         cancel = () => resolve({ stopReason: 'cancelled' })
@@ -69,7 +69,13 @@ await acp
     }
     if (!echo) throw acp.RequestError.internalError({ details: "You've hit your usage limit. Try again at 10:04 PM." })
     const blocks = ctx.params.prompt.map((b) => (b.type === 'image' ? `image:${b.mimeType}:${b.data.length}` : b.type))
-    const text = JSON.stringify({ offered, blocks, opened })
+    const text = JSON.stringify({
+      offered,
+      blocks,
+      opened,
+      ...(cancel ? { replacement: ctx.params.prompt[0].text } : {}),
+      ...(process.env.FAKE_CONFIG ? { config: process.env.CODEX_CONFIG } : {}),
+    })
     await ctx.client.notify(acp.methods.client.session.update, {
       sessionId: 's1',
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },

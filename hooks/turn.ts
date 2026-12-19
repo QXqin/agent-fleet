@@ -393,7 +393,7 @@ async function prepare(
     return refused
   }
   const guard = project && projectConfigOff ? { ...listed, ...project.env($.plugin.root) } : listed
-  const newSession = !record.folderLocked && record.session === undefined
+  const newSession = record.session === undefined
   const present = async (file: string) =>
     (await $.fs.stat(chosen.folder ? `${chosen.folder}/${file}` : file).catch(() => undefined)) !== undefined
   const onlyClaudeMd = newSession && (await present('CLAUDE.md')) && !(await present('AGENTS.md'))
@@ -415,7 +415,7 @@ async function prepare(
     report: '',
     handedBack: false,
     folderLocked: true,
-    ...(places.writable.length ? { hadWritable: true as const } : {}),
+    ...(places.writable.length ? { hadWritable: true } : {}),
     ...(changed ? { choice: merged } : {}),
     ...(adapter.workerNote && task && !task.startsWith('/') ? { scoped } : {}),
   })
@@ -478,6 +478,15 @@ async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGe
     const models = choice.model ? await cachedModels($, adapter) : []
     const session = record.session
     const inbox = await openInbox($, adapter.name, agentId, w.inboxes, writable.length > 0)
+    // Check before cancelling. prepare checks again after the worker stops, in case a path changed.
+    if (inbox)
+      inbox.checkFolders = async (text) => {
+        const asked = promptOf(text, adapter)
+        if (asked.error) return asked.error
+        const readOnly = mode === 'plan' || (asked.tools ?? choice.tools) === readOnlyTools(adapter)
+        const checked = await placesOf($, adapter, asked, choice.folder, true, readOnly)
+        return 'error' in checked ? checked.error : undefined
+      }
     result = yield* run(w, adapter, $, {
       agentId,
       choice,
@@ -498,9 +507,26 @@ async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGe
         if (id !== session) await updateRecord(w, $, agentId, { session: id })
       },
     })
+    // A slash command or empty prompt may finish without starting a turn that persists the new roots.
+    if (record.hadWritable && !writable.length && result.completed && prompt && !prompt.startsWith('/'))
+      await updateRecord(w, $, agentId, { hadWritable: false })
     if (result.next === undefined) break
     if (signal.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
     block = result.block
+    // Ordinary interrupts are literal text, including on a failed relay's fallback. Only pi's
+    // per-message tool gate reads its tools line. Keep the original model, guard and mode.
+    const parts = result.nextParts ?? [result.next]
+    if (!choice.folder && !writable.length && !parts.some((part) => hasFolderLine(part, adapter.name))) {
+      const chosen =
+        adapter.toolsPerMessage === undefined
+          ? choice
+          : {
+              ...choice,
+              tools: mode === 'plan' ? readOnlyTools(adapter) : messagesTools(adapter, parts),
+            }
+      current = { ...current, chosen, prompt: result.next, notes: [] }
+      continue
+    }
     const next = await prepare(w, adapter, $, agentId, record, { prompt: result.next, parts: result.nextParts })
     if (typeof next === 'string') {
       yield { kind: 'text', index: block, text: next }

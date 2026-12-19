@@ -21,10 +21,8 @@ const chunk = (messageId: string, text: string) => ({
 })
 // Captured from relay/relay.mjs over @agentclientprotocol/codex-acp 2.2.2 (codex-cli 0.163.0,
 // 2026-10-24): a sentence, a `sleep 33` an interrupt cancelled, then the interrupt's answer.
-const CAPTURED = [
-  { relay: 'session', sessionId: SID },
-  { relay: 'model', name: 'gpt-6.1-sol' },
-  { relay: 'steered' },
+const START = [{ relay: 'session', sessionId: SID }, { relay: 'model', name: 'gpt-6.1-sol' }, { relay: 'steered' }]
+const CANCELLED = [
   {
     sessionId: SID,
     update: { _meta: { codex: { threadStatus: { type: 'active', activeFlags: [] } } }, sessionUpdate: 'session_info_update' },
@@ -49,8 +47,10 @@ const CAPTURED = [
     stopReason: 'cancelled',
     usage: { totalTokens: 22090, inputTokens: 14874, cachedReadTokens: 7168, cachedWriteTokens: 0, outputTokens: 48, thoughtTokens: 0 },
   },
-  { relay: 'interrupted' },
-  { relay: 'steered' },
+]
+// Only an ordinary interrupt reprompts on the same connection.
+const REPROMPT = [{ relay: 'interrupted' }, { relay: 'steered' }]
+const ANSWER = [
   chunk('msg_b', 'RED'),
   chunk('msg_b', 'IRECT'),
   chunk('msg_b', 'ED'),
@@ -62,6 +62,7 @@ const CAPTURED = [
   },
   { relay: 'done', stopReason: 'end_turn' },
 ]
+const CAPTURED = [...START, ...CANCELLED, ...REPROMPT, ...ANSWER]
 const lines = (events: unknown[]) => `${events.map((e) => JSON.stringify(e)).join('\n')}\n`
 const INSTALL = '/home/u/.claude/agent-fleet/acp/codex-acp-2.6.0'
 const ENTRY = `${INSTALL}/node_modules/@agentclientprotocol/codex-acp/dist/index.js`
@@ -82,7 +83,7 @@ const ASK = {
 function arrange(
   on: TestOn,
   spawns: Spawn[],
-  out: { stdout?: string; stderr?: string; code?: number } = { stdout: lines(CAPTURED) },
+  out: { stdout?: string; stderr?: string; code?: number } = { stdout: lines([...START, ...ANSWER]) },
   o: {
     mode?: string
     mcp?: { exitCode: number; stdout: string }
@@ -209,7 +210,7 @@ test('a codex agent runs codex-acp behind the relay, with its prompt on stdin', 
 
 test('only the last message is the answer, signed with the model the session runs on, and usage is its context', async ($, on) => {
   const spawns: Spawn[] = []
-  arrange(on, spawns)
+  arrange(on, spawns, { stdout: lines(CAPTURED) })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { chunks, result } = await runTurn($)
   expect(result.answer).toBe('REDIRECTED\n\nWorker activity: ran 1 command (sleep 33).\n\n— answered by codex, gpt-6.1-sol')
@@ -230,20 +231,20 @@ test('an interrupt the relay already ran is neither rerun nor named as undeliver
   const spawns: Spawn[] = []
   const writes: Write[] = []
   // The stream pauses mid-turn until the interrupt reaches the inbox, as a real one would.
-  const before = lines(CAPTURED.slice(0, 8))
-  const after = lines(CAPTURED.slice(8))
+  const before = lines([...START, ...CANCELLED.slice(0, -1)])
+  const after = lines([...CANCELLED.slice(-1), ...REPROMPT, ...ANSWER])
   let sent!: () => void
   const interrupted = new Promise<void>((resolve) => {
     sent = resolve
   })
-  const { clock } = arrange(on, spawns, { stdout: after }, { writes, pause: { first: before, until: interrupted } })
+  const { clock, records } = arrange(on, spawns, { stdout: after }, { writes, pause: { first: before, until: interrupted } })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const pending = runTurn($)
   await clock.settle()
   const reply = await $.tool.call({
     tool: 'SendMessage',
     to: 'a1',
-    message: 'interrupt: Stop. Reply with only the word REDIRECTED.',
+    message: 'interrupt: model: bogus\ntools: read\nbrief: /missing.md\nStop. Reply with only the word REDIRECTED.',
     tool_use_id: 'i',
   })
   expect(reply.result).toEqual({
@@ -255,6 +256,10 @@ test('an interrupt the relay already ran is neither rerun nor named as undeliver
   expect(spawns).toHaveLength(1)
   expect(result.answer).toBe('REDIRECTED\n\nWorker activity: ran 1 command (sleep 33).\n\n— answered by codex, gpt-6.1-sol')
   expect(result.answer).not.toContain('Not delivered')
+  expect(records.record('a1')?.choice).toBeUndefined()
+  expect(JSON.parse(writes.at(-1)?.text ?? '{}')).toEqual({
+    interrupt: 'model: bogus\ntools: read\nbrief: /missing.md\nStop. Reply with only the word REDIRECTED.',
+  })
   // The command the interrupt cut off is closed when the relay reports the interrupt, not left running.
   expect(calls).toEqual([{ result: 'interrupted', isError: true }])
 })
@@ -375,14 +380,14 @@ test('a read-only run whose MCP listing fails is refused, with no spawn', async 
   expect(result.answer).toContain('cannot run read-only here')
 })
 
-test('a bypass-mode run lists no MCP servers, resets CODEX_CONFIG, and has the relay deny what codex asks', async ($, on) => {
+test('a bypass-mode run lists no MCP servers, inherits CODEX_CONFIG as on main, and has the relay deny what codex asks', async ($, on) => {
   const spawns: Spawn[] = []
   const listed: string[][] = []
   arrange(on, spawns, undefined, { mode: 'bypassPermissions', listed })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   expect(listed).toEqual([])
-  expect(spawns[0]?.env?.CODEX_CONFIG).toBe('{}')
+  expect(spawns[0]?.env?.CODEX_CONFIG).toBeUndefined()
   expect(spawns[0]?.env).toMatchObject({ RELAY_AGENT_MODE: 'workspace-write', RELAY_POLICY: 'deny' })
 })
 
@@ -390,12 +395,7 @@ test('a bypass-mode run lists no MCP servers, resets CODEX_CONFIG, and has the r
 test('in bypass mode, the requests the relay reports denied open no dialog, write no answer, and are named in the answer', async ($, on) => {
   const asked: string[] = []
   const writes: Write[] = []
-  const events = [
-    ...CAPTURED.slice(0, 3),
-    DENIED_BY_POLICY('p-1', WRITE_OUTSIDE),
-    DENIED_BY_POLICY('p-2', 'git commit -m done'),
-    ...CAPTURED.slice(10),
-  ]
+  const events = [...START, DENIED_BY_POLICY('p-1', WRITE_OUTSIDE), DENIED_BY_POLICY('p-2', 'git commit -m done'), ...ANSWER]
   arrange(on, [], { stdout: lines(events) }, { mode: 'bypassPermissions', asked, writes })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
@@ -408,7 +408,7 @@ test("codex's permission question reaches the person, and their choice goes to t
   const spawns: Spawn[] = []
   const writes: Write[] = []
   const asked: string[] = []
-  arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ASK, ...CAPTURED.slice(10)]) }, { writes, answer: 'Yes', asked })
+  arrange(on, spawns, { stdout: lines([...START, ASK, ...ANSWER]) }, { writes, answer: 'Yes', asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
@@ -430,7 +430,7 @@ const NO_CLEANUP = {
 }
 
 test("the relay's notices end the answer when the run answers, and when it fails", async ($, on) => {
-  arrange(on, [], { stdout: lines([NO_JOB, ...CAPTURED.slice(0, 3), ...CAPTURED.slice(10)]) })
+  arrange(on, [], { stdout: lines([NO_JOB, ...START, ...ANSWER]) })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const answered = await runTurn($)
   expect(answered.result.answer).toContain(NO_JOB.message)
@@ -454,7 +454,7 @@ test('a failed run keeps the job and cleanup notices beside its failure', async 
 test('a dismissed or unanswered question is a deny', async ($, on) => {
   const spawns: Spawn[] = []
   const writes: Write[] = []
-  arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ASK, ...CAPTURED.slice(10)]) }, { writes, answer: 'reject' })
+  arrange(on, spawns, { stdout: lines([...START, ASK, ...ANSWER]) }, { writes, answer: 'reject' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
@@ -663,7 +663,7 @@ test('the dialog drops bidirectional and zero-width characters that could disgui
   const spawns: Spawn[] = []
   const asked: string[] = []
   const sneaky = { ...ASK, command: 'echo safe\u202e; rm -rf ~\u200b\u00ad\u{e0041}' }
-  arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), sneaky, ...CAPTURED.slice(10)]) }, { asked })
+  arrange(on, spawns, { stdout: lines([...START, sneaky, ...ANSWER]) }, { asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   await runTurn($)
   expect(asked[0]).toBe('codex wants to run `echo safe; rm -rf ~`. Allow it?')
@@ -701,14 +701,14 @@ const DENIED_BY_POLICY = (id: string, command: string) => ({ ...askFor(id, comma
 const WRITE_OUTSIDE = 'printf hello > /home/u/outside.txt'
 
 test('a request the person denies is named in the answer', async ($, on) => {
-  arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('a-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]) }, { answer: 'No' })
+  arrange(on, [], { stdout: lines([...START, askFor('a-1', WRITE_OUTSIDE), ...ANSWER]) }, { answer: 'No' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(result.answer).toContain(`codex was denied permission to:\n- run \`${WRITE_OUTSIDE}\``)
 })
 
 test('a request the person allows adds nothing to the answer', async ($, on) => {
-  arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('a-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]) }, { answer: 'Yes' })
+  arrange(on, [], { stdout: lines([...START, askFor('a-1', WRITE_OUTSIDE), ...ANSWER]) }, { answer: 'Yes' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(result.answer).not.toContain('denied permission')
@@ -716,7 +716,7 @@ test('a request the person allows adds nothing to the answer', async ($, on) => 
 })
 
 test('every denied request is named, whoever denied it', async ($, on) => {
-  const events = [...CAPTURED.slice(0, 3), DENIED_BY_POLICY('p-1', 'rm -rf build'), askFor('a-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]
+  const events = [...START, DENIED_BY_POLICY('p-1', 'rm -rf build'), askFor('a-1', WRITE_OUTSIDE), ...ANSWER]
   arrange(on, [], { stdout: lines(events) }, { answer: 'No' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
@@ -725,12 +725,7 @@ test('every denied request is named, whoever denied it', async ($, on) => {
 
 test("a request don't-ask mode denies is named in the answer", async ($, on) => {
   const spawns: Spawn[] = []
-  arrange(
-    on,
-    spawns,
-    { stdout: lines([...CAPTURED.slice(0, 3), DENIED_BY_POLICY('p-1', WRITE_OUTSIDE), ...CAPTURED.slice(10)]) },
-    { mode: 'dontAsk' },
-  )
+  arrange(on, spawns, { stdout: lines([...START, DENIED_BY_POLICY('p-1', WRITE_OUTSIDE), ...ANSWER]) }, { mode: 'dontAsk' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(spawns[0]?.env).toMatchObject({ RELAY_POLICY: 'deny' })
@@ -740,7 +735,7 @@ test("a request don't-ask mode denies is named in the answer", async ($, on) => 
 test('a plain git add is allowed once without a dialog, and shown as a step of its own', async ($, on) => {
   const writes: Write[] = []
   const asked: string[] = []
-  arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', 'git add sum.py'), ...CAPTURED.slice(10)]) }, { writes, asked })
+  arrange(on, [], { stdout: lines([...START, askFor('g-1', 'git add sum.py'), ...ANSWER]) }, { writes, asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { chunks, result } = await runTurn($)
   const inbox = writes.filter((w) => isInbox('codex', w.path)).flatMap((w) => w.text.split('\n'))
@@ -758,7 +753,7 @@ for (const mode of ['default', 'acceptEdits', 'auto'] as const)
     test(`in ${mode} mode a run with a ${line.split(':')[0]} line refuses \`${command}\` without a dialog, and says who commits`, async ($, on) => {
       const writes: Write[] = []
       const asked: string[] = []
-      arrange(on, [], { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', command), ...CAPTURED.slice(10)]) }, { writes, asked, mode })
+      arrange(on, [], { stdout: lines([...START, askFor('g-1', command), ...ANSWER]) }, { writes, asked, mode })
       await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${line}\ngo` })
       const { chunks, result } = await runTurn($)
       expect(asked).toEqual([])
@@ -780,7 +775,7 @@ for (const mode of ['default', 'bypassPermissions', 'dontAsk', 'auto', 'plan'] a
       { ...generic, id: 'a-2', kind: 'other', title: 'Additional sandbox permissions' },
       DENIED_BY_POLICY('a-3', WRITE_OUTSIDE),
     ]
-    arrange(on, spawns, { stdout: lines([...CAPTURED.slice(0, 3), ...events, ...CAPTURED.slice(10)]) }, { asked, mode })
+    arrange(on, spawns, { stdout: lines([...START, ...events, ...ANSWER]) }, { asked, mode })
     await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\ngo' })
     const { result } = await runTurn($)
     expect(asked).toEqual([])
@@ -808,12 +803,7 @@ test(
 test('a git push still reaches the dialog', async ($, on) => {
   const writes: Write[] = []
   const asked: string[] = []
-  arrange(
-    on,
-    [],
-    { stdout: lines([...CAPTURED.slice(0, 3), askFor('g-1', 'git push'), ...CAPTURED.slice(10)]) },
-    { writes, asked, answer: 'No' },
-  )
+  arrange(on, [], { stdout: lines([...START, askFor('g-1', 'git push'), ...ANSWER]) }, { writes, asked, answer: 'No' })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(asked[0]).toBe('codex wants to run `git push`. Allow it?')
@@ -824,12 +814,7 @@ test('a git push still reaches the dialog', async ($, on) => {
 
 test("a git add that don't-ask mode denies stays denied", async ($, on) => {
   const asked: string[] = []
-  arrange(
-    on,
-    [],
-    { stdout: lines([...CAPTURED.slice(0, 3), DENIED_BY_POLICY('p-1', 'git add sum.py'), ...CAPTURED.slice(10)]) },
-    { mode: 'dontAsk', asked },
-  )
+  arrange(on, [], { stdout: lines([...START, DENIED_BY_POLICY('p-1', 'git add sum.py'), ...ANSWER]) }, { mode: 'dontAsk', asked })
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const { result } = await runTurn($)
   expect(asked).toEqual([])
@@ -946,13 +931,13 @@ test('a read-only provider/id run keeps the MCP guard and the provider in one CO
   })
 })
 
-test('a model id with no slash runs on the default provider, with an empty CODEX_CONFIG', async ($, on) => {
+test('a model id with no slash runs on the default provider, without overriding CODEX_CONFIG', async ($, on) => {
   const spawns: Spawn[] = []
   arrange(on, spawns)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'model: gpt-6-luna\ngo' })
   await runTurn($)
   expect(spawns[0]?.env?.RELAY_MODEL).toBe('gpt-6-luna')
-  expect(spawns[0]?.env?.CODEX_CONFIG).toBe('{}')
+  expect(spawns[0]?.env?.CODEX_CONFIG).toBeUndefined()
 })
 
 test('a provider name with characters a Codex config name lacks is refused, with no spawn', async ($, on) => {
@@ -991,7 +976,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
     RELAY_CONFIG: '{}',
     RELAY_POLICY: 'ask',
     RELAY_AGENT_MODE: 'workspace-write',
-    CODEX_CONFIG: '{}',
+    CODEX_CONFIG: parent.CODEX_CONFIG,
     CODEX_PATH: 'codex',
     FLEET_CODEX: 'codex',
     FLEET_WORKSPACE: '',

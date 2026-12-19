@@ -305,6 +305,53 @@ test('on Windows, a relay killed while its job helper starts leaves no helper be
   assert.ok(await until(() => helpers.every((pid) => !alive(pid)), 20_000), leftOf(...helpers))
 })
 
+test('as on main, an ordinary interrupt sends literal option lines to the same ACP session', () => {
+  const inbox = inboxFile()
+  const interrupt = 'model: bogus\ntools: read\nbrief: /missing.md\nnext'
+  writeFileSync(inbox, `${JSON.stringify({ interrupt })}\n`)
+  const { run, events, text } = relayRun({ RELAY_INBOX: inbox, FAKE_INTERRUPT: `${inbox}.opened`, FAKE_ECHO: '1' })
+  assert.equal(run.status, 0, run.stderr)
+  assert.equal(JSON.parse(text).replacement, interrupt)
+  assert.deepEqual(
+    events.filter((e) => ['session', 'interrupted', 'restart', 'steered'].includes(e.relay)).map((e) => e.relay),
+    ['session', 'steered', 'interrupted', 'steered'],
+  )
+})
+
+for (const [name, env, message] of [
+  ['a held folder', { FLEET_WORKSPACE: 'untrusted' }, { interrupt: 'next' }],
+  ['a newly requested writable folder', {}, { interrupt: 'writable: /new\nnext', restart: true }],
+])
+  test(`${name} hands the interrupt back to fleet`, () => {
+    const inbox = inboxFile()
+    writeFileSync(inbox, `${JSON.stringify(message)}\n`)
+    const { run, events } = relayRun({ ...env, RELAY_INBOX: inbox, FAKE_INTERRUPT: `${inbox}.opened` })
+    assert.equal(run.status, 0, run.stderr)
+    assert.ok(events.some((e) => e.relay === 'restart'))
+    assert.equal(events.filter((e) => e.relay === 'steered').length, 1)
+  })
+
+test('CODEX_CONFIG passes through unchanged as on main, except for writable roots on a scoped run or reset', () => {
+  const kept = {
+    model: 'chosen',
+    sandbox_workspace_write: { network_access: false },
+    features: { plugins: false },
+    mcp_servers: { local: { env: { writable_roots: 'label' } } },
+  }
+  const config = JSON.stringify(
+    {
+      ...kept,
+      sandbox_workspace_write: { ...kept.sandbox_workspace_write, writable_roots: ['/old'] },
+      'sandbox_workspace_write.writable_roots': ['/stale'],
+    },
+    null,
+    2,
+  )
+  const received = (mode) => said('hi', process.cwd(), { FAKE_CONFIG: '1', CODEX_CONFIG: config, FLEET_WORKSPACE: mode }).config
+  assert.equal(received(''), config)
+  for (const mode of ['untrusted', 'reset']) assert.deepEqual(JSON.parse(received(mode)), kept)
+})
+
 test('the relay cancels without reprompting, then session/load takes only the replacement roots', () => {
   const inbox = inboxFile()
   const opened = `${inbox}.opened`
