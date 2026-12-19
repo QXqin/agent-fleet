@@ -3,7 +3,7 @@ import { unhidden } from './acp/text'
 import type { Ask, PromptAdapter } from './adapter'
 import { type Gate, randomHex, writeMarker } from './gate'
 import { privateFolder, sweep } from './private'
-import { promptOf } from './prompt'
+import { hasFolderLine, promptOf } from './prompt'
 import type { World } from './world'
 
 // lines: what the inbox file holds. steers and interrupts: each message as it was sent, in order, for a
@@ -17,6 +17,7 @@ export type Inbox = {
   lines: string[]
   steers: string[]
   interrupts: string[]
+  extra?: boolean // a queued steer would otherwise run with the previous prompt's writable roots
   interrupt?: string
   gate?: Pick<Gate, 'key'> & { readonly plan: boolean; readonly adapter: PromptAdapter }
   writing?: Promise<void>
@@ -37,6 +38,7 @@ export async function openInbox(
   name: string,
   agentId: string,
   inboxes: Map<string, Inbox>,
+  extra = false,
 ): Promise<Inbox | undefined> {
   // Not $TMPDIR: on Linux it can be the shared /tmp, where another user could plant the
   // folder and write steers or a symlink (fs.write follows links). No usable home: no steering.
@@ -48,7 +50,7 @@ export async function openInbox(
   await privateFolder($, dir)
   await sweep($, dir, /\.jsonl$/, STALE_INBOX_MS)
   // A file of this run's own: a write the run before it left unfinished lands in that run's file.
-  const inbox: Inbox = { name, path: `${dir}/${name}-${agentId}-${randomHex(6)}.jsonl`, lines: [], steers: [], interrupts: [] }
+  const inbox: Inbox = { name, extra, path: `${dir}/${name}-${agentId}-${randomHex(6)}.jsonl`, lines: [], steers: [], interrupts: [] }
   const opened = await $.fs.write(inbox.path, '').then(
     () => true,
     () => false,
@@ -101,14 +103,17 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
   // agent whose run has ended, which the engine delivers as a follow-up.
   if (inbox === undefined || inbox.closed || message === undefined || e.notify_when_idle) return next(e)
   const interrupted = await steer($, inbox, message)
+  if (typeof interrupted === 'string') return { result: { success: false, message: interrupted } }
   return { result: { success: true, message: interrupted ? interruptDelivered(inbox.name) : steerDelivered(inbox.name) } }
 }
 
 // A message for a running harness, into its inbox: a steer, or with `interrupt:` an interrupt, whose
 // message runs next. True for an interrupt.
-export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean> {
+export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean | string> {
   if (inbox.closed) throw new Error('its run has ended')
   const asked = INTERRUPT.test(message) ? message.replace(INTERRUPT, '') : undefined
+  if (asked === undefined && (inbox.extra || hasFolderLine(message, inbox.name)))
+    return 'This steer was not delivered. A running agent cannot change or renew folder permissions. Send an interrupt: or a separate follow-up with the folders for that message.'
   if (asked !== undefined) {
     inbox.interrupts.push(asked)
     inbox.interrupt = inbox.interrupt === undefined ? asked : `${inbox.interrupt}\n\n${asked}`

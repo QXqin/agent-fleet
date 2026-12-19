@@ -284,6 +284,7 @@ test('the scoped worker note follows permissions, leaving slash commands and emp
   }
   expect(spawns[1]?.input).toContain('All permission requests are denied')
   expect(spawns[1]?.input).toContain("Codex did not load this project's .codex")
+  expect(spawns[2]?.env).toMatchObject({ FLEET_WORKSPACE: 'reset', RELAY_POLICY: 'ask', RELAY_ADD_DIRS: '[]' })
   expect(spawns[2]?.input).toBe('/compact')
   expect(spawns[3]?.input).toBe('')
   expect(spawns[4]?.input).toContain('commit your own work')

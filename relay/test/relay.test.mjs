@@ -304,3 +304,31 @@ test('on Windows, a relay killed while its job helper starts leaves no helper be
   child.kill()
   assert.ok(await until(() => helpers.every((pid) => !alive(pid)), 20_000), leftOf(...helpers))
 })
+
+test('the relay cancels without reprompting, then session/load takes only the replacement roots', () => {
+  const inbox = inboxFile()
+  const opened = `${inbox}.opened`
+  const extra = realpathSync(mkdtempSync(join(tmpdir(), 'relay-before-')))
+  const replacement = realpathSync(mkdtempSync(join(tmpdir(), 'relay-after-')))
+  writeFileSync(inbox, `${JSON.stringify({ interrupt: 'next' })}\n${JSON.stringify('queued')}\n`)
+  const { run, events } = relayRun({ RELAY_INBOX: inbox, RELAY_ADD_DIRS: JSON.stringify([extra]), FAKE_ROOTS: '1', FAKE_INTERRUPT: opened })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(readFileSync(opened, 'utf8')).additionalDirectories, [extra])
+  assert.equal(events.filter((e) => e.relay === 'steered').length, 1)
+  assert.ok(events.some((e) => e.relay === 'prompt_done' && e.stopReason === 'cancelled'))
+  assert.ok(events.some((e) => e.relay === 'restart'))
+  const sessionId = events.find((e) => e.relay === 'session').sessionId
+  const cwd = JSON.parse(readFileSync(opened, 'utf8')).cwd
+  for (const roots of [[], [replacement]]) {
+    const loaded = said('next', cwd, { FAKE_ROOTS: '1', RELAY_SESSION: sessionId, RELAY_ADD_DIRS: JSON.stringify(roots) }).opened
+    assert.deepEqual(loaded, { sessionId, cwd, ...(roots.length ? { additionalDirectories: roots } : {}) })
+  }
+})
+
+test('a structured edit without command text receives a deny without an ask', () => {
+  const { run, events, text } = relayRun({ FAKE_ASK: '1', FAKE_EDIT: '1', RELAY_POLICY: 'deny', RELAY_INBOX: inboxFile() })
+  assert.equal(run.status, 0, run.stderr)
+  assert.deepEqual(JSON.parse(text), { outcome: 'selected', optionId: 'no' })
+  assert.ok(events.some((e) => e.relay === 'denied' && e.title === 'Edit files'))
+  assert.ok(!events.some((e) => e.relay === 'ask'))
+})

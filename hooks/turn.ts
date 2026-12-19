@@ -1,4 +1,4 @@
-import type { EngineInterface, StreamHook, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { StreamHook, Timer, TurnStepChunk, TurnStepResult } from 'claude-code'
 import type { Choice } from '../types'
 import { endJob, type Job, type Mark, pump } from './acp/steps'
 import { type Adapter, type Mode, readOnlyTools } from './adapter'
@@ -7,7 +7,7 @@ import { placesOf } from './folders'
 import { deliver, HANDBACK_TOOL, handbackAsked, respond, textChunks } from './handback'
 import { relayReady } from './install'
 import { cachedModels } from './models'
-import { BRIEF_BYTES, defaultModel, helpOf, isDrivePath, modelOf, promptOf } from './prompt'
+import { BRIEF_BYTES, defaultModel, hasFolderLine, helpOf, isDrivePath, modelOf, promptOf } from './prompt'
 import { type AgentRecord, recordOf, updateRecord } from './record'
 import { noActivity } from './report'
 import { cutOff, type RunResult, run } from './run'
@@ -283,6 +283,31 @@ async function begin(
   record: AgentRecord,
   turn: Turn,
 ): Promise<Job | string> {
+  const ready = await prepare(w, adapter, $, agentId, record, turn)
+  if (typeof ready === 'string') return ready
+  const abort = new AbortController()
+  // The run keeps this step's `$` for its whole life, through later steps and tool calls.
+  return {
+    turnId: e.turnId,
+    abort,
+    held: [],
+    outputs: new Map(),
+    count: 0,
+    gen: drive(w, $, { adapter, e, turn, agentId, record, signal: abort.signal }, ready),
+  }
+}
+
+// Follow-ups and interrupted runs use the same parser, checks and session settings as a first run.
+async function prepare(
+  w: World,
+  adapter: Adapter,
+  $: Engine,
+  agentId: string,
+  record: AgentRecord,
+  turn: Turn,
+): Promise<Prepared | string> {
+  if (turn.parts && turn.parts.length > 1 && turn.parts.some((part) => hasFolderLine(part, adapter.name)))
+    return 'A folder: or writable: line needs a message of its own. Send these tasks separately.'
   const asked = promptOf(turn.prompt, adapter)
   if (asked.help) {
     const help = helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))
@@ -389,33 +414,19 @@ async function begin(
     report: '',
     handedBack: false,
     folderLocked: true,
+    ...(places.writable.length ? { hadWritable: true as const } : {}),
     ...(changed ? { choice: merged } : {}),
     ...(adapter.workerNote && task && !task.startsWith('/') ? { scoped } : {}),
   })
-  const abort = new AbortController()
-  // The run keeps this step's `$` for its whole life, through later steps and tool calls.
   return {
-    turnId: e.turnId,
-    abort,
-    held: [],
-    outputs: new Map(),
-    count: 0,
-    gen: drive(w, $, {
-      adapter,
-      e,
-      turn,
-      agentId,
-      record,
-      prompt,
-      chosen,
-      mode,
-      installed: ready.installed,
-      guard,
-      writable: places.writable,
-      notes: places.notes,
-      notice: record.rebuilt ? anyway : undefined,
-      signal: abort.signal,
-    }),
+    prompt,
+    chosen,
+    mode,
+    installed: ready.installed,
+    guard,
+    writable: places.writable,
+    notes: places.notes,
+    notice: record.rebuilt ? anyway : undefined,
   }
 }
 
@@ -436,6 +447,10 @@ type Drive = {
   turn: Turn
   agentId: string
   record: AgentRecord
+  signal: AbortSignal
+}
+
+type Prepared = {
   prompt: string
   chosen: Choice
   mode: Mode
@@ -444,26 +459,24 @@ type Drive = {
   writable: readonly string[] // more folders this message may write, checked
   notes: readonly string[] // why a line of the message did nothing, said at the end of the answer as the relay's notices are
   notice: string | undefined // why fleet chose read-only when the person did not, said after the answer
-  signal: AbortSignal
 }
 
-async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<TurnStepChunk | Mark, TurnStepResult> {
-  const { adapter, e, turn, agentId, record, chosen, mode, installed, guard, signal } = d
-  let prompt = d.prompt
-  let choice = chosen
-  // The message's writable folders are its own: an interrupt's run, another message's, has none.
-  let writable = d.writable
+async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGenerator<TurnStepChunk | Mark, TurnStepResult> {
+  const { adapter, e, turn, agentId, record, signal } = d
+  let current = initial
   let block = 0
   let result: RunResult
-  const models = chosen.model ? await cachedModels($, adapter) : []
   // One record of what the worker did for the whole turn, across the runs an interrupt restarts.
   const did = noActivity()
   // And one list of what the relay could not guarantee, which a restart must not lose.
-  const notices: string[] = [...d.notes]
+  const notices: string[] = []
   // An interrupted run is followed at once by its message, on the same session.
   for (;;) {
+    const { chosen: choice, prompt, mode, installed, guard, writable } = current
+    notices.push(...current.notes)
+    const models = choice.model ? await cachedModels($, adapter) : []
     const session = record.session
-    const inbox = await openInbox($, adapter.name, agentId, w.inboxes)
+    const inbox = await openInbox($, adapter.name, agentId, w.inboxes, writable.length > 0)
     result = yield* run(w, adapter, $, {
       agentId,
       choice,
@@ -486,22 +499,20 @@ async function* drive(w: World, $: EngineInterface, d: Drive): AsyncGenerator<Tu
     })
     if (result.next === undefined) break
     if (signal.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
-    prompt = result.next
     block = result.block
-    writable = []
-    // An interrupt's run is its messages' own: a harness whose tools line holds for one message gets what
-    // those messages allow, never the run it replaced; plan mode stays read-only.
-    if (adapter.toolsPerMessage !== undefined)
-      choice = {
-        ...chosen,
-        tools: mode === 'plan' ? readOnlyTools(adapter) : messagesTools(adapter, result.nextParts ?? [result.next]),
-      }
+    const next = await prepare(w, adapter, $, agentId, record, { prompt: result.next, parts: result.nextParts })
+    if (typeof next === 'string') {
+      yield { kind: 'text', index: block, text: next }
+      result = { aborted: false, signed: next, usage: null, block: block + 1 }
+      break
+    }
+    current = next
   }
   if (result.aborted) return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: null }], '')
   // The run has answered: a transcript that cannot be read must not cost the answer.
   const handback = await handbackOf($, agentId, record).catch(() => record.handback)
   turn.done = true
-  const answer = d.notice ? `${result.signed}\n\n${d.notice}` : result.signed
+  const answer = current.notice ? `${result.signed}\n\n${current.notice}` : result.signed
   await updateRecord(w, $, agentId, { report: answer, handedBack: handback })
   if (handback) return yield* deliver(adapter.name, e, result.block, answer, result.usage)
   return yield* respond(e, [{ kind: 'stop', stopReason: 'end_turn', usage: result.usage }], answer)

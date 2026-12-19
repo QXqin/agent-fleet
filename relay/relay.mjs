@@ -10611,7 +10611,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
   if (current && "currentValue" in current && typeof current.currentValue === "string")
     out({ relay: "model", name: current.currentValue });
   const queue = [prompt];
-  let interrupt;
+  let interrupted = false;
   let last;
   const promptDone = (r) => (
     // Not in the stable type, but codex-acp and opencode send it.
@@ -10630,7 +10630,7 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
   };
   let extensionSteers = Promise.resolve();
   const steerByExtension = (text) => extensionSteers = extensionSteers.then(async () => {
-    if (!busy || interrupt !== void 0) return void queue.push(text);
+    if (!busy || interrupted) return void queue.push(text);
     const r = await ctx.request("_session/steering", prompted(text)).catch((error2) => refused(text, error2));
     if (r === void 0) return;
     if (r.outcome === "injected") return void out({ relay: "steered" });
@@ -10665,17 +10665,14 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
         if (!line.trim()) continue;
         const value = JSON.parse(line);
         if (typeof value === "string") {
-          if (busy && interrupt === void 0 && process.env.RELAY_STEER) steer(value);
+          if (busy && !interrupted && process.env.RELAY_STEER) steer(value);
           else queue.push(value);
         } else if (typeof value === "object" && value !== null && "answer" in value) {
           const { answer, optionId } = value;
           asked.get(answer)?.(optionId ?? null);
           asked.delete(answer);
         } else if (typeof value === "object" && value !== null && "interrupt" in value) {
-          const text2 = String(value.interrupt);
-          interrupt = interrupt === void 0 ? text2 : `${interrupt}
-
-${text2}`;
+          interrupted = true;
           for (const [id, answerIt] of asked) {
             answerIt(null);
             asked.delete(id);
@@ -10685,7 +10682,7 @@ ${text2}`;
       }
       offset = end + 1;
     }, 300).unref();
-  while (queue.length > 0 || steering.size > 0) {
+  while (!interrupted && (queue.length > 0 || steering.size > 0)) {
     if (queue.length === 0) {
       await Promise.all(steering);
       continue;
@@ -10698,12 +10695,8 @@ ${text2}`;
     busy = false;
     last = r;
     promptDone(r);
-    if (interrupt !== void 0) {
-      out({ relay: "interrupted" });
-      queue.unshift(interrupt);
-      interrupt = void 0;
-    }
   }
+  if (interrupted) out({ relay: "restart" });
   return last;
 });
 out({ relay: "done", stopReason: result?.stopReason ?? null });

@@ -91,15 +91,25 @@ export const BRIEF_BYTES = 65_536
 // A harness may list hundreds: the help names the first, and the harness's own command finds the rest.
 const LISTED = 30
 
-function helpName(line: string, adapter: PromptAdapter): boolean {
+function helpName(line: string, adapter: Pick<PromptAdapter, 'name'>): boolean {
   const name = HELP_LINE.exec(line)?.[1]?.toLowerCase()
   return name === 'fleet' || name === adapter.name.toLowerCase()
 }
 
-function isHeader(line: string, adapter: PromptAdapter): boolean {
+function isHeader(line: string, adapter: Pick<PromptAdapter, 'name'>): boolean {
   if (helpName(line, adapter)) return true
   if (NEUTRAL_LINE.test(line)) return true
   return ALIAS_LINE.exec(line)?.[1] === adapter.name
+}
+
+// Check even malformed directory lines, but never interpret a line in the task body as an option.
+export function hasFolderLine(text: string, name: string): boolean {
+  for (const line of text.trimStart().split(/\r?\n/)) {
+    if (!isHeader(line, { name })) break
+    const key = NEUTRAL_LINE.exec(line)?.[1] ?? ALIAS_LINE.exec(line)?.[2]?.toLowerCase()
+    if (key === 'folder' || key === 'writable') return true
+  }
+  return false
 }
 
 export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {

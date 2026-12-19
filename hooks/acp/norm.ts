@@ -30,6 +30,7 @@ export type Norm =
   | { readonly k: 'steered' }
   | { readonly k: 'error'; readonly message: string }
   | { readonly k: 'notice'; readonly t: string } // said after the answer, as part of it
+  | { readonly k: 'restart' } // the relay cancelled the prompt, even if it already printed a partial answer
   | { readonly k: 'interrupted' } // the harness took an interrupt itself: nothing for the core to rerun
   | { readonly k: 'ask'; readonly ask: Ask } // a permission question for the person; the core writes the answer to the inbox
   | { readonly k: 'denied'; readonly ask: Ask } // a permission request the relay's policy denied without asking

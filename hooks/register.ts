@@ -234,8 +234,11 @@ export const register: Register = (on, options) => {
       const message = typed(e.message.content)
       // A failed write loses the message: said, though the row is kept either way.
       if (message)
-        await steer($, inbox, message).catch((err: unknown) =>
-          $.ui.log(`fleet could not pass your message to ${inbox.name}: ${String(err)}`),
+        await steer($, inbox, message).then(
+          (result) => {
+            if (typeof result === 'string') $.ui.log(result)
+          },
+          (err: unknown) => $.ui.log(`fleet could not pass your message to ${inbox.name}: ${String(err)}`),
         )
     }
     return next(e)

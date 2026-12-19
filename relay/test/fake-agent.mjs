@@ -16,6 +16,7 @@ import * as acp from '@agentclientprotocol/sdk/unstable'
 const echo = process.env.FAKE_ECHO === '1'
 let offered
 let opened
+let cancel
 await acp
   .agent()
   .onRequest(acp.methods.agent.initialize, (ctx) => {
@@ -27,7 +28,19 @@ await acp
     opened = { cwd: ctx.params.cwd, additionalDirectories: ctx.params.additionalDirectories }
     return { sessionId: 's1' }
   })
+  .onRequest(acp.methods.agent.session.load, (ctx) => {
+    opened = { cwd: ctx.params.cwd, additionalDirectories: ctx.params.additionalDirectories, sessionId: ctx.params.sessionId }
+    return {}
+  })
+  .onNotification(acp.methods.agent.session.cancel, () => cancel?.())
   .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
+    if (process.env.FAKE_INTERRUPT) {
+      if (cancel) throw acp.RequestError.internalError({ details: 'the cancelled session received another prompt' })
+      writeFileSync(process.env.FAKE_INTERRUPT, JSON.stringify(opened))
+      return new Promise((resolve) => {
+        cancel = () => resolve({ stopReason: 'cancelled' })
+      })
+    }
     if (process.env.FAKE_HANG) {
       const detached = process.env.FAKE_DETACHED === '1'
       // Bounded, so a test that fails leaves nothing running for long.
@@ -40,7 +53,9 @@ await acp
     if (process.env.FAKE_ASK === '1') {
       const response = await ctx.client.request(acp.methods.client.session.requestPermission, {
         sessionId: 's1',
-        toolCall: { toolCallId: 'c1', title: 'printf x > /outside/f', kind: 'execute', rawInput: { command: 'printf x > /outside/f' } },
+        toolCall: process.env.FAKE_EDIT
+          ? { toolCallId: 'e1', title: 'Edit files', kind: 'edit', locations: [{ path: '/work/.git/index' }] }
+          : { toolCallId: 'c1', title: 'printf x > /outside/f', kind: 'execute', rawInput: { command: 'printf x > /outside/f' } },
         options: [
           { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
           { optionId: 'no', name: 'No', kind: 'reject_once' },

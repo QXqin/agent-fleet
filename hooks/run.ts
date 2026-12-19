@@ -101,6 +101,7 @@ type RunState = {
   answeredBy: string
   readonly notices: string[]
   error: string
+  restart?: true
   steered: number
   touched: boolean // a tool line moved the panel row on
   readonly compacting: Set<string>
@@ -166,6 +167,9 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
     case 'steered':
       s.steered += 1
       return []
+    case 'restart':
+      s.restart = true
+      return closeOpen(s, 'interrupted')
     case 'interrupted':
       // The harness ran the interrupt itself: nothing for the core to rerun or call undelivered.
       if (c.inbox) c.inbox.interrupt = undefined
@@ -327,6 +331,7 @@ export async function* run(
       mode,
       installed,
       autoProfile: w.autoProfile,
+      resetWorkspace: w.records.get(agentId)?.hadWritable,
       ...(writable?.length ? { writable } : {}),
     })
     if (gate && choice.tools === 'write') started = { ...started, input: `${await writeMarker(gate)}\n${started.input ?? ''}` }
@@ -549,7 +554,7 @@ export async function* run(
 
   // The abort's own failure is not the answer: the interrupt's message runs next, after the steers it cut off.
   // A run that finished before the abort, or hit the time limit, keeps its answer; the interrupt is undelivered.
-  if (inbox?.interrupt !== undefined && failure && stopped === undefined) {
+  if (inbox?.interrupt !== undefined && (s.restart || failure) && stopped === undefined) {
     yield s.writer.say('\n▸ interrupted\n')
     return {
       aborted: false,

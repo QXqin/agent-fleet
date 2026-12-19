@@ -83,6 +83,7 @@ export type Adapter = {
     installed?: string
     autoProfile?: string // the codexAutoProfile setting, validated; undefined when empty
     gate?: string // a harness with toolsPerMessage: the file holding this run's gate key (hooks/gate.ts)
+    resetWorkspace?: boolean // a previous turn named extra folders that the harness may restore
     writable?: readonly string[] // a harness with writableFolders: more folders this run may write, checked
   }): ProcessSpawnRequest
   // Put before the first prompt and refreshed for scope changes: how to behave in this harness's sandbox.

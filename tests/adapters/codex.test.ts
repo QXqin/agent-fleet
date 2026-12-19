@@ -979,6 +979,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
     CODEX_CONFIG: '{"projects":{}}',
     CODEX_PATH: 'stale',
     FLEET_CODEX: 'stale',
+    FLEET_WORKSPACE: 'reset',
   }
   const base = { root: ROOT, installed: ENTRY, agentId: 'a1', mode: 'default' as const, choice: {}, prompt: 'go' }
   const clean = {
@@ -993,6 +994,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
     CODEX_CONFIG: '{}',
     CODEX_PATH: 'codex',
     FLEET_CODEX: 'codex',
+    FLEET_WORKSPACE: '',
   }
   expect({ ...parent, ...codex.start(base).env }).toMatchObject(clean)
   expect({ ...parent, ...codex.start({ ...base, session: SID }).env }).toMatchObject({ ...clean, RELAY_SESSION: SID })
@@ -1001,6 +1003,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
   expect({ ...parent, ...read.env }).toMatchObject({
     ...clean,
     ...guard,
+    FLEET_WORKSPACE: 'untrusted',
     RELAY_AGENT_MODE: 'read-only',
     RELAY_POLICY: 'deny',
     CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
@@ -1010,6 +1013,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
     ...clean,
     RELAY_SESSION: SID,
     RELAY_ADD_DIRS: '["/fresh"]',
+    FLEET_WORKSPACE: 'untrusted',
     RELAY_POLICY: 'deny',
     CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
   })

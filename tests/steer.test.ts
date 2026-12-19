@@ -12,7 +12,9 @@ import {
   isInbox,
   lines,
   node,
+  onStat,
   pinRead,
+  ROOT,
   removed,
   run,
   runTurn,
@@ -265,7 +267,9 @@ test('an inbox that cannot be written means no steering, not a failed run', asyn
 test('USERPROFILE stands in for HOME', async ($, on) => {
   const clock = mock.clock(on)
   const spawns: Spawn[] = []
-  codexWorld(on, { USERPROFILE: 'C:/Users/u' }, () => {})
+  // A drive path is relative on Linux and a colon cannot be created on a WSL Windows mount.
+  const profile = ROOT.includes('\\') ? 'C:/Users/u' : '/Users/u'
+  codexWorld(on, { HOME: '', USERPROFILE: profile }, () => {})
   on('process.spawn', async function* (_, e, next) {
     spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
     yield { stream: 'stdout' as const, text: `${START.map((event) => JSON.stringify(event)).join('\n')}\n` }
@@ -278,7 +282,7 @@ test('USERPROFILE stands in for HOME', async ($, on) => {
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
   const pending = run($)
   await clock.settle()
-  expect(spawns[0]?.env?.RELAY_INBOX).toMatch(INBOX_FILE('codex', 'C:/Users/u'))
+  expect(spawns[0]?.env?.RELAY_INBOX).toMatch(INBOX_FILE('codex', profile))
   await clock.advance(30 * 60 * 1000)
   await pending
 })
@@ -407,4 +411,83 @@ test('an interrupt that lands after codex finished keeps the answer and names th
   expect(result.answer).toContain('all done')
   expect(result.answer).toContain('Not delivered before codex finished')
   expect(result.answer).toContain('too late')
+})
+
+for (const [replacement, expected] of [
+  ['next', []],
+  ['writable: /work/new\nnext', ['/work/new']],
+  ['folder: /work/other\nnext', undefined],
+  ['writable: relative\nnext', undefined],
+] as const)
+  test(`an acknowledged interrupt rechecks ${JSON.stringify(replacement)} before resuming even with a partial answer`, async ($, on) => {
+    const clock = mock.clock(on)
+    const spawns: Spawn[] = []
+    const writes: Write[] = []
+    bottom(on, writes)
+    on('session.messages', () => ({ value: [] }))
+    onStat(on, (path) => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: path } }))
+    on('fs.list', () => ({ value: [] }))
+    let release!: () => void
+    const sent = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    on('process.spawn', async function* (_, e) {
+      spawns.push({ argv: [...e.argv], input: e.input, env: e.env, cwd: e.cwd })
+      if (spawns.length === 1) {
+        yield { stream: 'stdout' as const, text: `${[...START, say('m1', 'partial')].map((e) => JSON.stringify(e)).join('\n')}\n` }
+        await sent
+        yield { stream: 'stdout' as const, text: '{"relay":"restart"}\n{"relay":"done","stopReason":"cancelled"}\n' }
+      } else yield* split(lines)
+      return { value: { code: 0, signal: null } }
+    })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: /work/wt\nwritable: /work/old\ngo' })
+    const pending = runTurn($)
+    await clock.settle()
+    expect(spawns[0]?.env?.RELAY_ADD_DIRS).toBe('["/work/old"]')
+    const before = writes.length
+    for (const message of ['ordinary steer', 'folder: /work/wt\nok', 'tools: write\ncodex-writable: /work/other\nedit']) {
+      const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message, tool_use_id: 's' })
+      expect(reply.result).toMatchObject({ success: false, message: expect.stringContaining('separate follow-up') })
+    }
+    expect(writes).toHaveLength(before)
+    await $.tool.call({ tool: 'SendMessage', to: 'a1', message: `interrupt: ${replacement}`, tool_use_id: 'i' })
+    release()
+    const { result } = await pending
+    if (!expected) {
+      expect(spawns).toHaveLength(1)
+      expect(result.answer).toContain('Invalid codex prompt line')
+      return
+    }
+    expect(spawns).toHaveLength(2)
+    expect(spawns[1]?.cwd).toBe('/work/wt')
+    expect(spawns[1]?.env).toMatchObject({
+      RELAY_SESSION: SID,
+      RELAY_ADD_DIRS: JSON.stringify(expected),
+      RELAY_POLICY: 'deny',
+      FLEET_WORKSPACE: 'untrusted',
+    })
+    expect(taskOf(spawns[1]?.input)).toBe('next')
+    expect(result.answer).toContain('all done')
+    expect(result.answer).not.toContain('partial')
+  })
+
+test('directory headers cannot steer a running ordinary codex agent, including a typed message', async ($, on) => {
+  const clock = mock.clock(on)
+  const writes: Write[] = []
+  hang(on, [], writes)
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'go' })
+  const pending = run($)
+  await clock.settle()
+  const before = writes.length
+  await $.session.append(QUEUED('a1', 'folder: /work/other\nedit'))
+  const reply = await $.tool.call({
+    tool: 'SendMessage',
+    to: 'a1',
+    message: 'tools: write\ncodex-writable: /work/new\ngo',
+    tool_use_id: 's',
+  })
+  expect(reply.result).toMatchObject({ success: false })
+  expect(writes).toHaveLength(before)
+  await clock.advance(30 * 60 * 1000)
+  await pending
 })

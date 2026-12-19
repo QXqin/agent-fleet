@@ -266,6 +266,8 @@ export function relayEvents(): (line: string) => Norm[] {
         live = true
         own.steered()
         return [{ k: 'steered' }]
+      case 'restart':
+        return [{ k: 'restart' }]
       case 'interrupted':
         return [{ k: 'interrupted' }, { k: 'tool', t: '\n▸ interrupted\n' }]
       case 'ask': {

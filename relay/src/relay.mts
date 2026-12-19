@@ -4,7 +4,7 @@
 // Usage: node relay.mjs -- <agent command...>, with the prompt on stdin.
 // Env:
 //   RELAY_INBOX       file of JSON lines the plugin appends: a string steers the running prompt (see
-//                     RELAY_STEER) or queues a follow-up, {"interrupt": text} cancels the turn and runs text
+//                     RELAY_STEER) or queues a follow-up, {"interrupt": text} cancels the turn so the plugin runs text
 //                     next, {"answer": id, "optionId": id|null} answers a question
 //   RELAY_STEER       how a string reaches a running prompt: steering (codex-acp's _session/steering), prompt
 //                     (a second session/prompt, which opencode takes at its next step); unset: queued
@@ -339,7 +339,7 @@ const result = await acp
       out({ relay: 'model', name: current.currentValue })
 
     const queue = [prompt]
-    let interrupt: string | undefined
+    let interrupted = false
     let last: acp.PromptResponse | undefined
     const promptDone = (r: acp.PromptResponse) =>
       // Not in the stable type, but codex-acp and opencode send it.
@@ -362,7 +362,7 @@ const result = await acp
     const steerByExtension = (text: string) =>
       (extensionSteers = extensionSteers.then(async () => {
         // The prompt ended, or is being interrupted, while this one waited.
-        if (!busy || interrupt !== undefined) return void queue.push(text)
+        if (!busy || interrupted) return void queue.push(text)
         const r = await ctx
           .request<{ outcome?: string }>('_session/steering', prompted(text))
           .catch((error: unknown) => refused(text, error))
@@ -405,15 +405,14 @@ const result = await acp
           const value = JSON.parse(line) as unknown
           if (typeof value === 'string') {
             // Not into a turn an interrupt is cancelling.
-            if (busy && interrupt === undefined && process.env.RELAY_STEER) steer(value)
+            if (busy && !interrupted && process.env.RELAY_STEER) steer(value)
             else queue.push(value)
           } else if (typeof value === 'object' && value !== null && 'answer' in value) {
             const { answer, optionId } = value as { answer: string; optionId?: string | null }
             asked.get(answer)?.(optionId ?? null)
             asked.delete(answer)
           } else if (typeof value === 'object' && value !== null && 'interrupt' in value) {
-            const text = String((value as { interrupt: unknown }).interrupt)
-            interrupt = interrupt === undefined ? text : `${interrupt}\n\n${text}`
+            interrupted = true
             // An unanswered question would hold the turn open past the cancel.
             for (const [id, answerIt] of asked) {
               answerIt(null)
@@ -425,7 +424,7 @@ const result = await acp
         offset = end + 1
       }, 300).unref()
 
-    while (queue.length > 0 || steering.size > 0) {
+    while (!interrupted && (queue.length > 0 || steering.size > 0)) {
       if (queue.length === 0) {
         await Promise.all(steering)
         continue
@@ -439,12 +438,10 @@ const result = await acp
       busy = false
       last = r
       promptDone(r)
-      if (interrupt !== undefined) {
-        out({ relay: 'interrupted' })
-        queue.unshift(interrupt)
-        interrupt = undefined
-      }
     }
+    // additionalDirectories are fixed for the life of this connection. Only the plugin can validate
+    // the replacement message and reopen the session with its own roots, mode and trust settings.
+    if (interrupted) out({ relay: 'restart' })
     return last
   })
 

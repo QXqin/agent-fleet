@@ -45,7 +45,18 @@ export function untrusted(message) {
   return { ...message, params: { ...params, config: { ...Object.fromEntries(kept), projects } } }
 }
 
+// Codex can restore the previous turn's workspace on thread/resume even when ACP received no
+// additionalDirectories. Replace it with the roots of this invocation. A formerly scoped session
+// returning to ordinary mode needs this reset without changing its ordinary project trust.
+export function forWorkspace(message, mode, roots) {
+  const next = mode === 'reset' ? message : untrusted(message)
+  if (!mode || !isRecord(next.params) || !['thread/resume', 'turn/start'].includes(next.method)) return next
+  return { ...next, params: { ...next.params, runtimeWorkspaceRoots: roots } }
+}
+
 function main() {
+  const mode = process.env.FLEET_WORKSPACE
+  const roots = [process.cwd(), ...JSON.parse(process.env.RELAY_ADD_DIRS || '[]')]
   const codex = spawn(process.env.FLEET_CODEX || 'codex', process.argv.slice(2), { stdio: ['pipe', 'inherit', 'inherit'] })
   const stop = (text) => {
     process.stderr.write(`fleet: ${text}\n`)
@@ -64,7 +75,7 @@ function main() {
     } catch {
       return stop('a message for codex was not JSON, so its folder trust could not be checked')
     }
-    codex.stdin.write(`${JSON.stringify(untrusted(message))}\n`)
+    codex.stdin.write(`${JSON.stringify(forWorkspace(message, mode, roots))}\n`)
   }
   // Split at the newline only: a message's text may hold other characters that end a line.
   let unfinished = ''

@@ -140,3 +140,21 @@ for (const method of ['thread/start', 'thread/resume', 'thread/fork'])
     assert.ok(!('projects./work/wt.trust_level' in next))
     for (const path of [...roots, '/work', '/outside']) assert.deepEqual(next.projects[path], UNTRUSTED)
   })
+
+for (const mode of ['untrusted', 'reset'])
+  test(`a ${mode} resume replaces the previous workspace even with no additional roots`, () => {
+    const config = { projects: { '/work': { trust_level: 'trusted' } } }
+    const requests = [
+      { method: 'thread/resume', params: { threadId: 't', cwd: '/work', config } },
+      { method: 'turn/start', params: { threadId: 't', runtimeWorkspaceRoots: ['/old'] } },
+    ]
+    const result = through(requests.map((r) => JSON.stringify(r)).join('\n'), { FLEET_WORKSPACE: mode, RELAY_ADD_DIRS: '[]' })
+    assert.equal(result.status, 0, result.stderr)
+    const messages = result.stdout
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+    assert.equal(messages.length, 2)
+    for (const { params } of messages) assert.deepEqual(params.runtimeWorkspaceRoots, [process.cwd()])
+    assert.equal(messages[0].params.config.projects['/work'].trust_level, mode === 'untrusted' ? 'untrusted' : 'trusted')
+  })

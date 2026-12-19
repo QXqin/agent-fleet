@@ -192,7 +192,7 @@ export const codex = {
     },
   },
   writableFolders: true,
-  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable }) => {
+  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable, resetWorkspace }) => {
     // A profile can approve before the relay sees a request. Use workspace-write and deny at the
     // relay in every mode, keeping the stricter read-only mode when it applies.
     const scoped = choice.folder !== undefined || !!writable?.length
@@ -205,6 +205,8 @@ export const codex = {
     if ('error' in chosen) throw new Error(chosen.error)
     const { provider, id } = chosen
     const env = sessionConfig(readOnly ? guard : undefined, provider, id)
+    const workspace = scoped || resetWorkspace
+    const trustOff = scoped || !!guard?.CODEX_PATH
     return acpStart(spec, {
       root,
       prompt,
@@ -217,7 +219,11 @@ export const codex = {
       thinking: choice.thinking,
       command: ['node', installed],
       // codex-acp trusts cwd and every additional directory, even on resume. Override the whole table.
-      env: { ...env, ...(scoped ? untrusted(root) : {}) },
+      env: {
+        ...env,
+        ...(workspace ? untrusted(root) : {}),
+        FLEET_WORKSPACE: workspace ? (trustOff ? 'untrusted' : 'reset') : '',
+      },
       // A read-only run writes nowhere: begin drops the lines, and this keeps it so.
       ...(readOnly || !writable?.length ? {} : { writable }),
     })
