@@ -85,7 +85,7 @@ export type Adapter = {
     gate?: string // a harness with toolsPerMessage: the file holding this run's gate key (hooks/gate.ts)
     writable?: readonly string[] // a harness with writableFolders: more folders this run may write, checked
   }): ProcessSpawnRequest
-  // Put before the first prompt of an agent's harness session: how to behave in this harness's sandbox.
+  // Put before the first prompt and refreshed for scope changes: how to behave in this harness's sandbox.
   // projectConfigOff: the run's project config is kept from loading (projectConfig). scoped: the run has a
   // folder or writable line, so fleet refuses all permission requests.
   workerNote?(readOnly: boolean, projectConfigOff: boolean, scoped?: boolean): string

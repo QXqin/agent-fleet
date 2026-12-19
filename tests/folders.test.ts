@@ -3,6 +3,7 @@ import type { FsEntry, SessionInfo } from 'claude-code'
 import { expect, mock, type TestBody, test } from 'claude-code/testing'
 import { codex } from '../hooks/adapters/codex'
 import { pi } from '../hooks/adapters/pi'
+import { placesOf } from '../hooks/folders'
 import { helpOf, promptOf } from '../hooks/prompt'
 import {
   AGENT,
@@ -11,6 +12,7 @@ import {
   ENTRY,
   ENV,
   fixturePath,
+  isMarked,
   lines,
   NODE,
   onStat,
@@ -147,7 +149,7 @@ test('a writable folder holding another repository below its top is refused; its
   await $.turn.start({ turnId: 't2', agentId: 'a1', text: `writable: ${LOCKS}\ngo` })
   const { result } = await run($, { ...STEP, turnId: 't2', messageCount: 2 })
   expect(spawns).toHaveLength(1)
-  expect(result.answer).toContain(`it holds a git repository at ${LOCKS}/vendor/.git, whose .git the sandbox would not keep read-only`)
+  expect(result.answer).toContain(`it holds a git repository at ${LOCKS}/vendor/.git`)
 })
 
 test('a read-only message ignores its writable lines and says so', async ($, on) => {
@@ -183,13 +185,23 @@ test('a read-only message ignores its writable lines and says so', async ($, on)
   expect(streamed(chunks as never)).toContain('This message ran read-only, so its writable lines were ignored')
 })
 
+const piLines = `${[
+  { type: 'session', version: 3, id: 'pi-a1', cwd: WORKTREE },
+  { type: 'message_start', message: { role: 'assistant', provider: 'google', model: 'gemini-2.5-flash' } },
+  { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'pi finished' } },
+  { type: 'message_end', message: { role: 'assistant', usage: { input: 3, output: 4, cacheRead: 1, cacheWrite: 2 } } },
+]
+  .map((e) => JSON.stringify(e))
+  .join('\n')}\n`
+
 test("pi works in its agent's folder, and its writable lines change nothing, which its answer says", async ($, on) => {
   const spawns: Spawn[] = []
-  const store = arrange(on, spawns, split(lines))
+  const store = arrange(on, spawns, split(piLines))
   store.seed('a1', { harness: 'pi' })
   places(on)
   await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\nwritable: ${EVIDENCE}\nlook` })
   const { chunks, result } = await run($)
+  expect(result.answer).toContain('pi finished')
   expect(spawns[0]?.cwd).toBe(WORKTREE)
   expect(spawns[0]?.env?.RELAY_ADD_DIRS).toBeUndefined()
   expect(result.answer).toContain('pi has no sandbox, so the writable lines changed nothing')
@@ -213,4 +225,143 @@ test('on Linux a drive folder is refused as not absolute', async ($, on) => {
   const { result } = await run($)
   expect(spawns).toEqual([])
   expect(result.answer).toContain('a drive path such as C:/ is absolute only on Windows')
+})
+
+for (const explicit of [true, false])
+  test(`pi locks its ${explicit ? 'explicit' : 'implicit'} folder across a write and a read without a session event`, async ($, on) => {
+    const spawns: Spawn[] = []
+    const store = arrange(on, spawns, split(piLines))
+    store.seed('a1', { harness: 'pi' })
+    places(on)
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${explicit ? `folder: ${WORKTREE}\n` : ''}tools: write\nedit` })
+    expect((await run($)).result.answer).toContain('pi finished')
+    expect(store.record('a1')?.folderLocked).toBe(true)
+    expect(store.record('a1')?.session).toBeUndefined()
+    await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'review' })
+    expect((await run($, { ...STEP, turnId: 't2' })).result.answer).toContain('pi finished')
+    expect(spawns.map((s) => isMarked(s.input))).toEqual([true, false])
+    expect(spawns[1]?.cwd).toBe(explicit ? WORKTREE : undefined)
+    await $.turn.start({ turnId: 't3', agentId: 'a1', text: `folder: ${LOCKS}\nedit` })
+    expect((await run($, { ...STEP, turnId: 't3' })).result.answer).toContain("an agent's folder is set by its first message")
+    expect(spawns).toHaveLength(2)
+  })
+
+for (const harness of ['pi', 'codex'])
+  test(`${harness} after reload honours the saved implicit folder even without a session id`, async ($, on) => {
+    const spawns: Spawn[] = []
+    const store = arrange(on, spawns, split(harness === 'pi' ? piLines : lines))
+    store.seed('a1', { harness, folderLocked: true })
+    places(on)
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: `folder: ${WORKTREE}\ngo` })
+    expect((await run($)).result.answer).toContain("an agent's folder is set by its first message")
+    expect(spawns).toHaveLength(0)
+  })
+
+test('a saved folder accepts the same Windows path, then refuses a changed real path on resume', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(lines))
+  store.seed('a1', { choice: { folder: 'C:\\project\\wt' }, session: 's1' })
+  on('session.info', () => ({ value: { platform: 'windows' } as unknown as SessionInfo }))
+  let realPath = 'C:\\project\\wt'
+  onStat(on, () => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath } }))
+  on('fs.list', () => ({ value: [] }))
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'folder: C:/project/wt\ngo' })
+  expect((await run($)).result.answer).toContain('all done')
+  realPath = 'C:\\project\\other'
+  await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'again' })
+  expect((await run($, { ...STEP, turnId: 't2' })).result.answer).toContain("an agent's folder is set by its first message")
+  expect(spawns).toHaveLength(1)
+})
+
+test('the scoped worker note follows permissions, leaving slash commands and empty prompts alone', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns, split(lines))
+  places(on)
+  for (const [i, text] of ['go', `writable: ${EVIDENCE}\nreport`, '/compact', 'tools: write', 'continue', 'again'].entries()) {
+    const turnId = `t${i}`
+    await $.turn.start({ turnId, agentId: 'a1', text })
+    await run($, { ...STEP, turnId })
+  }
+  expect(spawns[1]?.input).toContain('All permission requests are denied')
+  expect(spawns[1]?.input).toContain("Codex did not load this project's .codex")
+  expect(spawns[2]?.input).toBe('/compact')
+  expect(spawns[3]?.input).toBe('')
+  expect(spawns[4]?.input).toContain('commit your own work')
+  expect(spawns[5]?.input).toBe('again')
+})
+
+for (const key of ['folder', 'writable'])
+  for (const problem of ['missing real path', 'unreadable', 'deep git', 'link', 'replaced'])
+    test(`${key} refuses a directory if ${problem}`, async ($, on) => {
+      const spawns: Spawn[] = []
+      arrange(on, spawns, split(lines))
+      let checks = 0
+      onStat(on, (path) => {
+        if (path !== WORKTREE) throw new Error('ENOENT')
+        const realPath = problem === 'replaced' && checks++ ? LOCKS : WORKTREE
+        return { value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, ...(problem === 'missing real path' ? {} : { realPath }) } }
+      })
+      on('fs.list', (_, e) => {
+        if (!fixturePath(e.path).startsWith(WORKTREE)) return { value: [] }
+        if (problem === 'unreadable') throw new Error('EACCES')
+        const git = fixturePath(e.path).endsWith('/a/a/a/a/a')
+        return {
+          value:
+            problem === 'deep git' || problem === 'link'
+              ? [
+                  {
+                    name: git ? '.GiT' : 'a',
+                    kind: git ? ('file' as const) : ('dir' as const),
+                    isLink: problem === 'link',
+                    size: 0,
+                    mtimeMs: 0,
+                  },
+                ]
+              : [],
+        }
+      })
+      await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${key}: ${WORKTREE}\ngo` })
+      const { result } = await run($)
+      expect(result.answer).toContain(
+        problem === 'replaced' ? 'could not confirm the same folder' : problem === 'deep git' ? 'holds a git repository' : 'fleet',
+      )
+      expect(spawns).toHaveLength(0)
+    })
+
+// Exercise the scan bounds without thousands of round trips through the test engine.
+test('only a complete scan can pass at the depth, count and time limits', async () => {
+  let timeout = () => {}
+  let count = 0
+  const dir = (name: string) => ({ name, kind: 'dir', isLink: false })
+  const check = (list: (path: string) => Promise<unknown[]>) =>
+    placesOf(
+      {
+        fs: { stat: async () => ({ kind: 'dir', realPath: WORKTREE }), list },
+        clock: {
+          after: (_ms: number, fire: () => void) => {
+            timeout = fire
+            return { cancel: () => {} }
+          },
+        },
+      } as unknown as Parameters<typeof placesOf>[0],
+      codex,
+      { folder: WORKTREE },
+      undefined,
+      false,
+      false,
+    )
+  for (const size of [2000, 2001]) {
+    const result = await check(async (path) => (path === WORKTREE ? Array.from({ length: size }, (_, i) => dir(String(i))) : []))
+    expect('error' in result).toBe(size > 2000)
+  }
+  for (const depth of [32, 33]) {
+    count = 0
+    const result = await check(async () => (count++ < depth ? [dir('a')] : []))
+    expect('error' in result).toBe(depth > 32)
+  }
+  const result = await check(async () => {
+    timeout()
+    return new Promise(() => {})
+  })
+  expect('error' in result && result.error).toContain('timed out')
 })

@@ -12,6 +12,8 @@ export type AgentRecord = {
   description?: string // the spawn's Agent description, for its panel row
   name?: string // the Agent call's name, which its worker process gets as FLEET_AGENT_NAME
   choice?: Choice // the model, tools and thinking its prompts asked for
+  folderLocked?: boolean // the first task chose a folder, including the implicit one, even without a harness session id
+  scoped?: boolean // the last text prompt gave the worker scoped instructions
   session?: string // the harness's session, which its next turn resumes
   report?: string // its last answer
   handedBack?: boolean // that answer has gone back

@@ -4,6 +4,7 @@ import type { Norm } from './acp/norm'
 import type { Mark } from './acp/steps'
 import type { Adapter, Ask, Mode } from './adapter'
 import { closeChildren, route } from './children'
+import { changedFolder } from './folders'
 import { type Gate, goProof, randomHex, readyProof, writeMarker } from './gate'
 import { privateFolder, sweep } from './private'
 import { shortModelOf, stepOf } from './progress'
@@ -385,6 +386,12 @@ export async function* run(
   row('')
   let child: ReturnType<typeof $.process.spawn>
   try {
+    const changed = await changedFolder($, choice.folder, writable)
+    if (changed) {
+      await settingUp()
+      yield s.writer.say(changed)
+      return { aborted: false, signed: changed, usage: null, block: s.writer.index + 1 }
+    }
     child = $.process.spawn(request)
   } catch (error) {
     await settingUp()

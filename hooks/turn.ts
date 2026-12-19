@@ -3,6 +3,7 @@ import type { Choice } from '../types'
 import { endJob, type Job, type Mark, pump } from './acp/steps'
 import { type Adapter, type Mode, readOnlyTools } from './adapter'
 import { childRun } from './children'
+import { placesOf } from './folders'
 import { deliver, HANDBACK_TOOL, handbackAsked, respond, textChunks } from './handback'
 import { relayReady } from './install'
 import { cachedModels } from './models'
@@ -20,19 +21,19 @@ export const WORKER_NOTE_BREAK = '\n\n---\n\n'
 export const CLAUDE_MD_POINTER =
   'This project keeps its instructions in CLAUDE.md at the root of the project. Read it before you start. Where it and the task below differ, the task wins.'
 
-// The note opens a new harness session only: a follow-up or a resumed session already has it, and a
-// slash command must stay first to run; an empty message stays empty. onlyClaudeMd: the session folder
+// Send the initial note and refresh it as scope changes. A slash command must stay first to run,
+// and an empty message stays empty. onlyClaudeMd: the session folder
 // holds CLAUDE.md and no AGENTS.md. projectConfigOff: the run keeps the project's harness config from loading.
 export function notedPrompt(
   adapter: Pick<Adapter, 'workerNote'>,
   task: string,
-  newSession: boolean,
+  includeNote: boolean,
   readOnly: boolean,
   onlyClaudeMd = false,
   projectConfigOff = false,
   scoped = false,
 ): string {
-  if (!newSession || task === '' || task.startsWith('/')) return task
+  if (!includeNote || task === '' || task.startsWith('/')) return task
   const parts = [adapter.workerNote?.(readOnly, projectConfigOff, scoped), onlyClaudeMd ? CLAUDE_MD_POINTER : undefined].filter(Boolean)
   return parts.length > 0 ? `${parts.join(' ')}${WORKER_NOTE_BREAK}${task}` : task
 }
@@ -272,99 +273,6 @@ async function briefOf($: Engine, adapter: Adapter, path: string): Promise<{ tex
   return { text: text.trim() }
 }
 
-// How many folders a writable line's folder may hold, all looked through for a nested .git, before
-// fleet refuses to vouch for it; and how deep it looks.
-const WRITABLE_SCAN = { folders: 2000, depth: 4 }
-
-const isGit = (name: string) => name.toLowerCase() === '.git'
-
-// A folder or writable line's folder, checked: an existing folder, absolute on this platform's terms,
-// neither a .git folder nor inside one. Its real path, links followed, or why it cannot be used.
-async function folderOf($: Engine, adapter: Adapter, line: string, path: string): Promise<{ path: string } | { error: string }> {
-  const bad = (why: string) => ({ error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: ${why}` })
-  if (isDrivePath(path) && (await $.session.info().catch(() => undefined))?.platform !== 'windows')
-    return bad('a drive path such as C:/ is absolute only on Windows; give a path from /.')
-  const found = await $.fs.stat(path, { resolve: true }).catch(() => undefined)
-  if (found === undefined) return bad('no folder is there. Create it first, or give the path of one that exists.')
-  if (found.kind !== 'dir') return bad('it is not a folder. Give the path of a folder.')
-  const real = found.realPath ?? path
-  if ([...path.split(/[\\/]/), ...real.split(/[\\/]/)].some(isGit))
-    return bad(
-      "it is a .git folder or inside one, which stays read-only: git's records change only when you commit. Give the working folder instead.",
-    )
-  return { path: real }
-}
-
-// A git repository below a writable folder, whose .git the harness's sandbox would not keep read-only:
-// it protects only the .git at the top of each writable folder. The first found, 'too many' past the
-// limit, or none.
-async function nestedGitOf($: Engine, root: string): Promise<string | 'too many' | undefined> {
-  let level = [root]
-  let seen = 0
-  for (let depth = 1; depth <= WRITABLE_SCAN.depth && level.length > 0; depth += 1) {
-    const next: string[] = []
-    for (const dir of level) {
-      const entries = await $.fs.list(dir).catch(() => [])
-      for (const entry of entries) {
-        if (isGit(entry.name) && depth > 1) return `${dir}/${entry.name}`
-        if (entry.kind !== 'dir' || isGit(entry.name)) continue
-        seen += 1
-        if (seen > WRITABLE_SCAN.folders) return 'too many'
-        next.push(`${dir}/${entry.name}`)
-      }
-    }
-    level = next
-  }
-  return undefined
-}
-
-// Where the agent works and what else this message may write, checked; or why not. The folder is set by the
-// agent's first message and kept; writable folders are this message's own, and only a harness whose sandbox
-// takes them, on a run that may write, gets them; the notes say why a writable line did nothing.
-async function placesOf(
-  $: Engine,
-  adapter: Adapter,
-  asked: { folder?: string; writable?: string[] },
-  held: string | undefined,
-  newSession: boolean,
-  readOnly: boolean,
-): Promise<{ folder?: string; writable: string[]; notes: string[] } | { error: string }> {
-  const line = `folder: ${asked.folder ?? held ?? ''}`
-  if (asked.folder !== undefined && !newSession && asked.folder !== held)
-    return {
-      error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: an agent's folder is set by its first message, and this agent ${
-        held ? `works in ${held}` : "works in this session's folder"
-      }. Start a new agent with this folder line.`,
-    }
-  const wanted = asked.folder ?? held
-  const folder = wanted === undefined ? undefined : await folderOf($, adapter, `folder: ${wanted}`, wanted)
-  if (folder && 'error' in folder) return folder
-  const notes: string[] = []
-  const lines = asked.writable ?? []
-  if (lines.length > 0 && !adapter.writableFolders)
-    notes.push(
-      `${adapter.name} has no sandbox, so the writable lines changed nothing: with tools: write it can already write wherever your account can.`,
-    )
-  else if (lines.length > 0 && readOnly) notes.push('This message ran read-only, so its writable lines were ignored: it wrote nowhere.')
-  const writable: string[] = []
-  if (adapter.writableFolders && !readOnly)
-    for (const path of lines) {
-      const checked = await folderOf($, adapter, `writable: ${path}`, path)
-      if ('error' in checked) return checked
-      const nested = await nestedGitOf($, checked.path)
-      if (nested !== undefined)
-        return {
-          error: `Invalid ${adapter.name} prompt line ${JSON.stringify(`writable: ${path}`)}: ${
-            nested === 'too many'
-              ? `it holds more than ${WRITABLE_SCAN.folders} folders, too many for fleet to check that no git repository lies inside it. Name a smaller folder.`
-              : `it holds a git repository at ${nested}, whose .git the sandbox would not keep read-only. Name a folder inside that repository, or one that holds none.`
-          }`,
-        }
-      writable.push(checked.path)
-    }
-  return { ...(folder ? { folder: folder.path } : {}), writable, notes }
-}
-
 // Everything before the run: a refusal, answered at once by turnStep; otherwise the run as a job.
 async function begin(
   w: World,
@@ -410,7 +318,14 @@ async function begin(
     (adapter.toolsPerMessage !== undefined
       ? messagesTools(adapter, turn.parts ?? [turn.prompt]) === readOnlyTools(adapter)
       : (asked.tools ?? held?.tools) === readOnlyTools(adapter))
-  const places = await placesOf($, adapter, asked, held?.folder, record.session === undefined, readOnlyRun)
+  const places = await placesOf(
+    $,
+    adapter,
+    asked,
+    held?.folder,
+    !!record.folderLocked || held?.folder !== undefined || record.session !== undefined,
+    readOnlyRun,
+  )
   if ('error' in places) return `${places.error}\n\n${helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))}`
 
   // A harness whose tools line holds for one message keeps none: not this message's, and not one an
@@ -427,7 +342,6 @@ async function begin(
   }
   const changed =
     merged.model !== held?.model || merged.tools !== held?.tools || merged.thinking !== held?.thinking || merged.folder !== held?.folder
-  if (changed) await updateRecord(w, $, agentId, { choice: merged })
 
   // An agent with no record runs read-only (adapterOf): its refusals say so, not that the person chose it.
   const anyway = record.rebuilt
@@ -453,16 +367,31 @@ async function begin(
     return refused
   }
   const guard = project && projectConfigOff ? { ...listed, ...project.env($.plugin.root) } : listed
-  const newSession = record.session === undefined
+  const newSession = !record.folderLocked && record.session === undefined
   const present = async (file: string) =>
     (await $.fs.stat(chosen.folder ? `${chosen.folder}/${file}` : file).catch(() => undefined)) !== undefined
   const onlyClaudeMd = newSession && (await present('CLAUDE.md')) && !(await present('AGENTS.md'))
   const scoped = chosen.folder !== undefined || places.writable.length > 0
-  const prompt = notedPrompt(adapter, task, newSession, chosen.tools === 'read', onlyClaudeMd, projectConfigOff, scoped)
+  const refresh = scoped || !!record.scoped
+  const prompt = notedPrompt(
+    adapter,
+    task,
+    newSession || refresh,
+    chosen.tools === 'read',
+    onlyClaudeMd,
+    projectConfigOff || (scoped && !!adapter.writableFolders),
+    scoped,
+  )
   const ready = await relayReady(w, $, adapter, w.latest.has(adapter.name))
   if (typeof ready === 'string') return ready
   // Only this run's answer may answer a later step that runs nothing: an aborted run leaves none.
-  await updateRecord(w, $, agentId, { report: '', handedBack: false })
+  await updateRecord(w, $, agentId, {
+    report: '',
+    handedBack: false,
+    folderLocked: true,
+    ...(changed ? { choice: merged } : {}),
+    ...(adapter.workerNote && task && !task.startsWith('/') ? { scoped } : {}),
+  })
   const abort = new AbortController()
   // The run keeps this step's `$` for its whole life, through later steps and tool calls.
   return {
