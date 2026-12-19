@@ -15,8 +15,14 @@ const ALIAS = 'fleet cannot verify short names (~ followed by a digit) or altern
 
 // The hook has no Node imports. Cover os.tmpdir()'s environment variables and defaults, and
 // both spellings when a temporary directory is a link (notably /tmp on macOS).
-const comparable = (path: string) => (isDrivePath(path) ? identity(path).toLowerCase() : path).replace(/\/+$/, '')
-async function temporaryFolders($: Engine, expired: () => boolean) {
+async function temporaryCheck($: Engine, expired: () => boolean) {
+  const platform = (await $.session.info().catch(() => undefined))?.platform
+  // Fold case on macOS and Windows, and err on the same side if the platform is unknown.
+  const caseSensitive = platform === 'linux' || platform === 'wsl'
+  const comparable = (path: string) => {
+    const clean = identity(path).replace(/\/+$/, '')
+    return caseSensitive ? clean : clean.toLowerCase()
+  }
   const paths = new Set(['/private/tmp'])
   const windows = (await $.env.get('SystemRoot')) || (await $.env.get('windir'))
   const candidates = new Set([
@@ -33,7 +39,11 @@ async function temporaryFolders($: Engine, expired: () => boolean) {
     const real = (await $.fs.stat(path, { resolve: true }).catch(() => undefined))?.realPath
     if (real) paths.add(comparable(real))
   }
-  return paths
+  return (path: string) => {
+    const candidate = comparable(path)
+    for (const temp of paths) if (candidate === temp || candidate.startsWith(`${temp}/`)) return true
+    return false
+  }
 }
 
 function gitDirectory(entries: readonly FsEntry[]) {
@@ -49,8 +59,10 @@ async function insideGit($: Engine, root: string, expired: () => boolean) {
   while (parent.length > base) {
     parent = parent.slice(0, Math.max(base, parent.lastIndexOf('/')))
     const entries = await $.fs.list(parent).catch(() => undefined)
-    if (!entries || expired()) return `fleet could not finish checking ${parent}.`
-    if (gitDirectory(entries)) return `it is inside a git directory at ${parent}. Give the working folder instead.`
+    if (!entries || expired())
+      return `fleet could not list ${parent} to check for Git metadata. Check its read permissions or choose a folder with readable ancestors.`
+    if (gitDirectory(entries))
+      return `it is inside a git directory at ${parent}. Choose a worktree outside the bare repository or Git directory.`
   }
 }
 
@@ -127,7 +139,7 @@ export async function placesOf(
   const places: Places = { writable: [], notes }
   if (wanted === undefined && !extra.length) return places
   return bounded($, async (expired) => {
-    const temporary = await temporaryFolders($, expired)
+    const isTemporary = await temporaryCheck($, expired)
     const roots = extra.map((path) => ({ key: 'writable', path }))
     if (wanted !== undefined) roots.unshift({ key: 'folder', path: wanted })
     for (const { key, path } of roots) {
@@ -135,12 +147,10 @@ export async function placesOf(
       const bad = (why: string) => ({ error: `Invalid ${adapter.name} prompt line ${JSON.stringify(`${key}: ${path}`)}: ${why}` })
       const found = await resolveFolder($, path)
       if ('error' in found) return bad(found.error)
-      for (const candidate of [path, found.path].map(comparable))
-        for (const temp of temporary)
-          if (candidate === temp || candidate.startsWith(`${temp}/`))
-            return bad(
-              'Codex can already write in the system temporary folder, so it may not protect nested .git data. Choose a folder outside it.',
-            )
+      if (isTemporary(path) || isTemporary(found.path))
+        return bad(
+          'Codex can already write in the system temporary folder, so it may not protect nested .git data. Choose a folder outside it.',
+        )
       if (key === 'folder' && locked && (!held || identity(found.path) !== identity(held)))
         return bad(
           `an agent's folder is set by its first message, and this agent ${held ? `works in ${held}` : "works in this session's folder"}. Start a new agent with this folder line.`,

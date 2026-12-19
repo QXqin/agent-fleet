@@ -349,6 +349,7 @@ test('only a complete scan can pass at the depth, count and time limits', async 
     placesOf(
       {
         env: { get: async () => undefined },
+        session: { info: async () => ({ platform: 'linux' }) },
         fs: {
           stat: async (realPath: string) => ({ kind: 'dir', realPath }),
           list: (path: string) => (path.startsWith(WORKTREE) ? list(path) : Promise.resolve([])),
@@ -443,12 +444,28 @@ const metadata = [
 ] as const
 
 for (const key of ['folder', 'writable']) {
+  test(`${key} explains which unreadable ancestor prevented the Git check and how to proceed`, async ($, on) => {
+    const spawns: Spawn[] = []
+    arrange(on, spawns, split(lines))
+    onStat(on, (path) => ({ value: { kind: 'dir', size: 0, mtimeMs: 0, isLink: false, realPath: path } }))
+    on('fs.list', (_, e) => {
+      if (fixturePath(e.path) === '/work') throw new Error('EACCES')
+      return { value: [] }
+    })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: `${key}: ${WORKTREE}\ngo` })
+    const { result } = await run($)
+    expect(result.answer).toContain('could not list /work to check for Git metadata')
+    expect(result.answer).toContain('choose a folder with readable ancestors')
+    expect(spawns).toEqual([])
+  })
+
   for (const [path, real, why] of [
     ['C:/wt/GIT~1/logs', 'C:/wt/GIT~1/logs', 'short names'],
     ['C:/wt/.git::$INDEX_ALLOCATION', 'C:/wt/.git', 'alternate data streams'],
     ['/work/link', '/work/GIT~2', 'short names'],
     ['/work/store', '/work/store', 'found a git directory at /work/store'],
     ['/work/ref', '/work/store/objects/pack', 'inside a git directory at /work/store'],
+    ['/work/store/wt', '/work/store/wt', 'Choose a worktree outside the bare repository or Git directory.'],
     ['/work', '/work', 'found a git directory at /work/store'],
     ['/tmp', '/tmp', 'system temporary folder'],
     ['/work/link', '/private/tmp/checkout', 'system temporary folder'],
@@ -466,19 +483,24 @@ for (const key of ['folder', 'writable']) {
     })
 }
 
-test('temporary roots include Windows TEMP, TMP and a resolved TMPDIR, with directory boundaries', async () => {
-  const env: Record<string, string> = { TEMP: 'C:\\Temp\\', TMP: 'D:/Cache', TMPDIR: '/alias' }
-  const engine = {
+function tempEngine(platform: string) {
+  const env: Record<string, string> = { TEMP: 'C:\\Temp\\', TMP: 'D:/CACHEF~1', TMPDIR: '/alias', SystemRoot: 'C:/Windows' }
+  const resolved: Record<string, string> = { '/alias': '/scratch/tmp', 'D:/CACHEF~1': 'D:/CacheFolder' }
+  return {
     env: { get: async (key: string) => env[key] },
-    session: { info: async () => ({ platform: 'windows' }) },
+    session: { info: async () => ({ platform }) },
     fs: {
-      stat: async (path: string) => ({ kind: 'dir', realPath: path === '/alias' ? '/scratch/tmp' : path }),
+      stat: async (path: string) => ({ kind: 'dir', realPath: resolved[path] ?? path }),
       list: async () => [],
     },
     clock: { after: () => ({ cancel: () => {} }) },
   } as unknown as Parameters<typeof placesOf>[0]
+}
+
+test('temporary roots include Windows TEMP, TMP and a resolved TMPDIR, with directory boundaries', async () => {
+  const engine = tempEngine('windows')
   for (const adapter of [codex, pi]) {
-    for (const folder of ['c:/TEMP/work', 'D:/cache', '/scratch/tmp/demo']) {
+    for (const folder of ['c:/TEMP/work', 'D:/cachefolder', '/scratch/tmp/demo', 'C:/WINDOWS/tEmp/work', '/SCRATCH/Tmp/demo']) {
       const result = await placesOf(engine, adapter, { folder }, undefined, false, false)
       expect('error' in result && result.error).toContain('system temporary folder')
     }
@@ -488,6 +510,18 @@ test('temporary roots include Windows TEMP, TMP and a resolved TMPDIR, with dire
     }
   }
 })
+
+for (const adapter of [codex, pi])
+  test(`${adapter.name} folds temporary paths on macOS and keeps Linux case sensitive`, async () => {
+    for (const folder of ['/private/TMP/x', '/TMP', '/Alias/work', '/Scratch/TMP/work']) {
+      const mac = await placesOf(tempEngine('macos'), adapter, { folder }, undefined, false, false)
+      expect('error' in mac && mac.error).toContain('system temporary folder')
+      const linux = await placesOf(tempEngine('linux'), adapter, { folder }, undefined, false, false)
+      expect(linux).toMatchObject({ folder })
+    }
+    const folder = '/private/tmp-other'
+    expect(await placesOf(tempEngine('macos'), adapter, { folder }, undefined, false, false)).toMatchObject({ folder })
+  })
 
 test('pi ignores MCP grants, never loads MCP and tells the caller', async ($, on) => {
   const spawns: Spawn[] = []
