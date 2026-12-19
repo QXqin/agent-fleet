@@ -3,7 +3,7 @@ import { unhidden } from './acp/text'
 import type { Ask, PromptAdapter } from './adapter'
 import { type Gate, randomHex, writeMarker } from './gate'
 import { privateFolder, sweep } from './private'
-import { hasFolderLine, promptOf } from './prompt'
+import { hasPermissionLine, promptOf } from './prompt'
 import type { World } from './world'
 
 // lines: what the inbox file holds. steers and interrupts: each message as it was sent, in order, for a
@@ -17,8 +17,8 @@ export type Inbox = {
   lines: string[]
   steers: string[]
   interrupts: string[]
-  extra?: boolean // a queued steer would otherwise run with the previous prompt's writable roots
-  checkFolders?: (text: string) => Promise<string | undefined>
+  extra?: boolean // a queued steer would otherwise run with the previous prompt's permissions
+  checkPermissions?: (text: string) => Promise<string | undefined>
   interrupt?: string
   gate?: Pick<Gate, 'key'> & { readonly plan: boolean; readonly adapter: PromptAdapter }
   writing?: Promise<void>
@@ -113,15 +113,15 @@ export async function sendMessage(w: World, $: Parameters<SendHook>[0], e: Param
 export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, message: string): Promise<boolean | string> {
   if (inbox.closed) throw new Error('its run has ended')
   const asked = INTERRUPT.test(message) ? message.replace(INTERRUPT, '') : undefined
-  const folders = asked !== undefined && hasFolderLine(asked, inbox.name)
-  if (asked === undefined && (inbox.extra || hasFolderLine(message, inbox.name)))
-    return 'This steer was not delivered. A running agent cannot change or renew folder permissions. Send an interrupt: or a separate follow-up with the folders for that message.'
+  const permissions = asked !== undefined && hasPermissionLine(asked, inbox.name)
+  if (asked === undefined && (inbox.extra || hasPermissionLine(message, inbox.name)))
+    return 'This steer was not delivered. A running agent cannot change or renew folder or MCP permissions. Send an interrupt: or a separate follow-up with the grants for that message.'
   if (asked !== undefined) {
-    if (folders) {
-      if (!inbox.checkFolders) return 'The folder check is unavailable. Send the message as a follow-up.'
-      const error = await inbox.checkFolders(asked)
+    if (permissions) {
+      if (!inbox.checkPermissions) return 'The permission check is unavailable. Send the message as a follow-up.'
+      const error = await inbox.checkPermissions(asked)
       if (error) return error
-      if (inbox.closed) return 'The run finished during the folder check. Send the message as a follow-up.'
+      if (inbox.closed) return 'The run finished during the permission check. Send the message as a follow-up.'
     }
     inbox.interrupts.push(asked)
     inbox.interrupt = inbox.interrupt === undefined ? asked : `${inbox.interrupt}\n\n${asked}`
@@ -138,7 +138,7 @@ export async function steer($: Pick<EngineInterface, 'fs'>, inbox: Inbox, messag
     if (inbox.closed) return
     inbox.lines = [
       ...inbox.lines,
-      JSON.stringify(asked === undefined ? marked : { interrupt: asked, ...(folders ? { restart: true } : {}) }),
+      JSON.stringify(asked === undefined ? marked : { interrupt: asked, ...(permissions ? { restart: true } : {}) }),
     ]
     await $.fs.write(inbox.path, inbox.lines.map((line) => `${line}\n`).join(''))
   })

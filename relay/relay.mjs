@@ -10253,6 +10253,74 @@ var TerminalHandle = class _TerminalHandle {
   }
 };
 
+// hooks/acp/mcp.ts
+var MCP_GRANT = /^[A-Za-z0-9_.-]+\*?\/[A-Za-z0-9_.-]+$/;
+function matchesMcp(grants2, server, tool) {
+  return grants2.some((grant) => {
+    const [pattern, name] = grant.split("/");
+    if (!pattern || tool !== void 0 && tool !== name) return false;
+    return pattern.endsWith("*") ? server.startsWith(pattern.slice(0, -1)) : server === pattern;
+  });
+}
+
+// hooks/acp/json.ts
+var isRecord2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// relay/src/mcp.mts
+function mcpGrants(value) {
+  try {
+    const parsed = JSON.parse(value || "[]");
+    return Array.isArray(parsed) && parsed.every((g) => typeof g === "string" && MCP_GRANT.test(g)) ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var only = (value, ...keys) => isRecord2(value) && Object.keys(value).every((key) => keys.includes(key));
+function identity(update) {
+  const input = update.rawInput;
+  if (!only(update, "sessionUpdate", "toolCallId", "title", "kind", "status", "rawInput", "_meta") || !only(update._meta, "is_mcp_tool_call") || update._meta.is_mcp_tool_call !== true || update.kind !== "execute" || update.status !== "in_progress" || !only(input, "server", "tool", "arguments") || typeof input.server !== "string" || typeof input.tool !== "string" || !/^[A-Za-z0-9_.-]+$/.test(input.server) || !/^[A-Za-z0-9_.-]+$/.test(input.tool))
+    return void 0;
+  return { server: input.server, tool: input.tool };
+}
+function approval(params, call) {
+  return only(params, "sessionId", "toolCall", "options", "_meta") && only(params._meta, "is_mcp_tool_approval") && params._meta.is_mcp_tool_approval === true && only(call, "toolCallId", "kind", "status") && call.kind === "execute" && call.status === "pending" && Array.isArray(params.options) && params.options.every((o) => only(o, "optionId", "name", "kind")) && params.options.filter((o) => o.kind === "allow_once" || o.optionId === "allow_once").length === 1 && params.options.some((o) => o.kind === "allow_once" && o.optionId === "allow_once");
+}
+function mcpCalls() {
+  const pending = /* @__PURE__ */ new Map();
+  const ready = /* @__PURE__ */ new Map();
+  function observe(message) {
+    if (!("method" in message) || !isRecord2(message.params)) return;
+    if ("id" in message) ready.delete(message.id);
+    const p = message.params;
+    if (typeof p.sessionId !== "string" || !p.sessionId) return;
+    const request = message.method === "session/request_permission" && "id" in message;
+    const call = request ? p.toolCall : message.method === "session/update" ? p.update : void 0;
+    if (!isRecord2(call) || typeof call.toolCallId !== "string" || !call.toolCallId) return;
+    const key = JSON.stringify([p.sessionId, call.toolCallId]);
+    const tool = pending.get(key);
+    if (request) {
+      pending.delete(key);
+      if (tool && approval(p, call)) ready.set(message.id, { key, ...tool });
+    } else if (call.sessionUpdate === "tool_call") {
+      pending.delete(key);
+      const start = only(p, "sessionId", "update") && identity(call);
+      if (!tool && start) pending.set(key, start);
+    } else if (call.sessionUpdate === "tool_call_update") pending.delete(key);
+  }
+  return {
+    observe,
+    take(id, params) {
+      const known = ready.get(id);
+      ready.delete(id);
+      return known?.key === JSON.stringify([params.sessionId, params.toolCall.toolCallId]) ? known : void 0;
+    },
+    clear() {
+      pending.clear();
+      ready.clear();
+    }
+  };
+}
+
 // relay/src/windows-job.mts
 import { spawn } from "node:child_process";
 var SCRIPT = String.raw`
@@ -10469,6 +10537,8 @@ var [bin, ...args] = dash < 0 ? [] : process.argv.slice(dash + 1);
 if (bin === void 0) fail("usage: relay.mjs -- <agent command...>");
 var policy = process.env.RELAY_POLICY ?? "deny";
 if (!["allow", "deny", "ask"].includes(policy)) fail(`RELAY_POLICY must be allow, deny or ask, not ${policy}`);
+var grants = mcpGrants(process.env.RELAY_ALLOW_MCP) ?? fail("RELAY_ALLOW_MCP must be a JSON array of server/tool grants");
+var mcp = mcpCalls();
 var cwd = process.cwd();
 var readAddDirs = () => {
   let parsed;
@@ -10545,14 +10615,30 @@ var stream = ndJsonStream2(
   Writable.toWeb(agent.stdin),
   Readable.toWeb(agent.stdout)
 );
+var granting = false;
+if (grants.length)
+  stream.readable = stream.readable.pipeThrough(
+    new TransformStream({
+      transform(message, controller) {
+        if (granting) mcp.observe(message);
+        controller.enqueue(message);
+      }
+    })
+  );
 var result = await client({ name: "fleet" }).onRequest(methods.client.session.requestPermission, (ctx) => {
   const { toolCall, options } = ctx.params;
+  const tool = mcp.take(ctx.requestId, ctx.params);
+  const name = tool ? `${tool.server}/${tool.tool}` : void 0;
+  if (granting && tool && matchesMcp(grants, tool.server, tool.tool)) {
+    out({ relay: "approved_mcp", name });
+    return choose(options, "allow_once");
+  }
   if (policy === "allow") return choose(options, "allow_once");
   const id = `${RUN}-${++asks}`;
   const raw = toolCall.rawInput;
   const request = {
     id,
-    title: toolCall.title ?? "",
+    title: name ?? toolCall.title ?? "",
     kind: toolCall.kind ?? "other",
     ...typeof raw?.command === "string" ? { command: raw.command } : Array.isArray(raw?.command) ? { command: raw.command.join(" ") } : {},
     options: options.map((o) => ({ optionId: o.optionId, name: o.name, kind: o.kind }))
@@ -10688,7 +10774,9 @@ var result = await client({ name: "fleet" }).onRequest(methods.client.session.re
           interrupt = interrupt === void 0 ? text2 : `${interrupt}
 
 ${text2}`;
-          restart ||= addDirs.length > 0 || process.env.FLEET_WORKSPACE === "untrusted" || "restart" in value && value.restart === true;
+          granting = false;
+          mcp.clear();
+          restart ||= grants.length > 0 || addDirs.length > 0 || process.env.FLEET_WORKSPACE === "untrusted" || "restart" in value && value.restart === true;
           for (const [id, answerIt] of asked) {
             answerIt(null);
             asked.delete(id);
@@ -10705,9 +10793,12 @@ ${text2}`;
     }
     const text = queue.shift();
     out({ relay: "steered" });
+    granting = grants.length > 0 && last === void 0;
     busy = true;
     spokeIdle = false;
     const r = await ctx.request(methods.agent.session.prompt, prompted(text)).catch((error2) => fail(reason(error2)));
+    granting = false;
+    mcp.clear();
     busy = false;
     last = r;
     promptDone(r);

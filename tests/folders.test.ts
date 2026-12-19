@@ -60,15 +60,17 @@ test('folder and writable lines are absolute paths; writable lines add up, one f
     'Invalid codex prompt line "folder: work/wt": folder must be an absolute path, starting with / or, on Windows, a drive such as C:/.',
   )
   expect(promptOf('writable: /my evidence\ngo', codex).error).toContain('expected one absolute path with no spaces.')
-  expect(promptOf('codex-where: /x\ngo', codex).error).toContain('known keys are model, tools, thinking, brief, folder and writable')
+  expect(promptOf('codex-where: /x\ngo', codex).error).toContain(
+    'known keys are model, tools, thinking, brief, folder, writable and allow-mcp',
+  )
 })
 
 test('the help says how long folder and writable lines hold, and that pi has no writable folders', () => {
   const help = helpOf(codex, [])
-  expect(help).toContain('folder holds for all of them; brief and writable hold for their own message only')
+  expect(help).toContain('folder holds for all of them; brief, writable and allow-mcp hold for their own message only')
   expect(help).toContain('Repeat on each follow-up or interrupt: that needs it')
-  expect(help).toContain('fleet denies every permission request without a dialog')
-  expect(help).toContain('Only MCP tools Codex runs without approval')
+  expect(help).toContain('fleet denies sandbox escalations without a dialog')
+  expect(help).toContain('fleet approves each matching call once without checking arguments')
   expect(help).toContain('While extra folders are writable')
   expect(helpOf(pi, [])).toContain('writable:           ignored: pi has no sandbox')
 })
@@ -284,7 +286,7 @@ test('the scoped worker note follows permissions, leaving slash commands and emp
     await $.turn.start({ turnId, agentId: 'a1', text })
     await run($, { ...STEP, turnId })
   }
-  expect(spawns[1]?.input).toContain('All permission requests are denied')
+  expect(spawns[1]?.input).toContain('Sandbox escalation requests are denied')
   expect(spawns[1]?.input).toContain("Codex did not load this project's .codex")
   expect(spawns[2]?.env).toMatchObject({ FLEET_WORKSPACE: 'reset', RELAY_POLICY: 'ask', RELAY_ADD_DIRS: '[]' })
   expect(spawns[2]?.input).toBe('/compact')
@@ -442,4 +444,15 @@ test('temporary roots include Windows TEMP, TMP and a resolved TMPDIR, with dire
       expect(result).toMatchObject({ folder })
     }
   }
+})
+
+test('pi ignores MCP grants, never loads MCP and tells the caller', async ($, on) => {
+  const spawns: Spawn[] = []
+  const store = arrange(on, spawns, split(piLines))
+  store.seed('a1', { harness: 'pi' })
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'allow-mcp: fixture*/lookup\nlook' })
+  const { result } = await run($)
+  expect(spawns[0]?.argv).toContain('--no-mcp')
+  expect(spawns[0]?.env?.RELAY_ALLOW_MCP).toBeUndefined()
+  expect(result.answer).toContain('pi runs without MCP, so fleet ignored the allow-mcp lines.')
 })

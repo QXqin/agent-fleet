@@ -5,7 +5,7 @@
 // Env:
 //   RELAY_INBOX       file of JSON lines the plugin appends: a string steers the running prompt (see
 //                     RELAY_STEER) or queues a follow-up, {"interrupt": text} cancels and reprompts
-//                     (restart: true hands a folder change back to fleet), {"answer": id, "optionId": id|null} answers a question
+//                     (restart: true hands a permission change back to fleet), {"answer": id, "optionId": id|null} answers a question
 //   RELAY_STEER       how a string reaches a running prompt: steering (codex-acp's _session/steering), prompt
 //                     (a second session/prompt, which opencode takes at its next step); unset: queued
 //   RELAY_SESSION     a session to resume (session/load)
@@ -14,6 +14,7 @@
 //   RELAY_CONFIG      a JSON object of other config options to set, such as {"reasoning_effort": "high"}
 //   RELAY_POLICY      how permission requests are answered: allow, deny (the default; each denial is printed
 //                     as a denied line) or ask (every request goes to the plugin)
+//   RELAY_ALLOW_MCP  JSON array of server/tool grants for this prompt only
 //   RELAY_ADD_DIRS    a JSON array of absolute folders the session may also write, beside its working folder
 //                     (ACP additionalDirectories, on session/new and session/load); an agent that does not
 //                     offer them fails the run
@@ -24,6 +25,8 @@ import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk/unstable'
+import { matchesMcp } from '../../hooks/acp/mcp.js'
+import { mcpCalls, mcpGrants } from './mcp.mjs'
 import { holdInJob } from './windows-job.mjs'
 
 type Policy = 'allow' | 'deny' | 'ask'
@@ -156,6 +159,8 @@ const [bin, ...args] = dash < 0 ? [] : process.argv.slice(dash + 1)
 if (bin === undefined) fail('usage: relay.mjs -- <agent command...>')
 const policy = (process.env.RELAY_POLICY ?? 'deny') as Policy
 if (!['allow', 'deny', 'ask'].includes(policy)) fail(`RELAY_POLICY must be allow, deny or ask, not ${policy}`)
+const grants = mcpGrants(process.env.RELAY_ALLOW_MCP) ?? fail('RELAY_ALLOW_MCP must be a JSON array of server/tool grants')
+const mcp = mcpCalls()
 const cwd = process.cwd()
 // RELAY_ADD_DIRS, read when the session opens.
 const readAddDirs = (): string[] => {
@@ -252,16 +257,32 @@ const stream = acp.ndJsonStream(
   Writable.toWeb(agent.stdin) as WritableStream<Uint8Array>,
   Readable.toWeb(agent.stdout) as ReadableStream<Uint8Array>,
 )
+let granting = false
+if (grants.length)
+  stream.readable = stream.readable.pipeThrough(
+    new TransformStream<acp.AnyMessage, acp.AnyMessage>({
+      transform(message, controller) {
+        if (granting) mcp.observe(message)
+        controller.enqueue(message)
+      },
+    }),
+  )
 const result = await acp
   .client({ name: 'fleet' })
   .onRequest(acp.methods.client.session.requestPermission, (ctx) => {
     const { toolCall, options } = ctx.params
+    const tool = mcp.take(ctx.requestId, ctx.params)
+    const name = tool ? `${tool.server}/${tool.tool}` : undefined
+    if (granting && tool && matchesMcp(grants, tool.server, tool.tool)) {
+      out({ relay: 'approved_mcp', name })
+      return choose(options, 'allow_once')
+    }
     if (policy === 'allow') return choose(options, 'allow_once')
     const id = `${RUN}-${++asks}`
     const raw = toolCall.rawInput as { command?: unknown } | undefined
     const request = {
       id,
-      title: toolCall.title ?? '',
+      title: name ?? toolCall.title ?? '',
       kind: toolCall.kind ?? 'other',
       ...(typeof raw?.command === 'string'
         ? { command: raw.command }
@@ -428,7 +449,13 @@ const result = await acp
           } else if (typeof value === 'object' && value !== null && 'interrupt' in value) {
             const text = String(value.interrupt)
             interrupt = interrupt === undefined ? text : `${interrupt}\n\n${text}`
-            restart ||= addDirs.length > 0 || process.env.FLEET_WORKSPACE === 'untrusted' || ('restart' in value && value.restart === true)
+            granting = false
+            mcp.clear()
+            restart ||=
+              grants.length > 0 ||
+              addDirs.length > 0 ||
+              process.env.FLEET_WORKSPACE === 'untrusted' ||
+              ('restart' in value && value.restart === true)
             // An unanswered question would hold the turn open past the cancel.
             for (const [id, answerIt] of asked) {
               answerIt(null)
@@ -448,9 +475,12 @@ const result = await acp
       const text = queue.shift() as string
       out({ relay: 'steered' })
       // Cleared here, not after: a resumed session's replayed history arrives before the first prompt.
+      granting = grants.length > 0 && last === undefined
       busy = true
       spokeIdle = false
       const r = await ctx.request(acp.methods.agent.session.prompt, prompted(text)).catch((error: unknown) => fail(reason(error)))
+      granting = false
+      mcp.clear()
       busy = false
       last = r
       promptDone(r)
@@ -460,7 +490,7 @@ const result = await acp
         interrupt = undefined
       }
     }
-    // additionalDirectories are fixed for the life of this connection. Only the plugin can validate
+    // The connection fixes extra directories and enabled servers. Only the plugin can validate
     // the replacement message and reopen the session with its own roots, mode and trust settings.
     if (restart) out({ relay: 'restart' })
     return last

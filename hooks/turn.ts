@@ -7,7 +7,7 @@ import { placesOf } from './folders'
 import { deliver, HANDBACK_TOOL, handbackAsked, respond, textChunks } from './handback'
 import { relayReady } from './install'
 import { cachedModels } from './models'
-import { BRIEF_BYTES, defaultModel, hasFolderLine, helpOf, isDrivePath, modelOf, promptOf } from './prompt'
+import { BRIEF_BYTES, defaultModel, hasPermissionLine, helpOf, isDrivePath, modelOf, promptOf } from './prompt'
 import { type AgentRecord, recordOf, updateRecord } from './record'
 import { noActivity } from './report'
 import { cutOff, type RunResult, run } from './run'
@@ -32,9 +32,14 @@ export function notedPrompt(
   onlyClaudeMd = false,
   projectConfigOff = false,
   scoped = false,
+  allowMcp: readonly string[] = [],
 ): string {
-  if (!includeNote || task === '' || task.startsWith('/')) return task
-  const parts = [adapter.workerNote?.(readOnly, projectConfigOff, scoped), onlyClaudeMd ? CLAUDE_MD_POINTER : undefined].filter(Boolean)
+  if (task === '' || task.startsWith('/')) return task
+  const parts = includeNote
+    ? [adapter.workerNote?.(readOnly, projectConfigOff, scoped), onlyClaudeMd ? CLAUDE_MD_POINTER : undefined].filter(Boolean)
+    : []
+  if (allowMcp.length)
+    parts.push(`For this message only, you may use these MCP tools for the task, including in read-only mode: ${allowMcp.join(', ')}.`)
   return parts.length > 0 ? `${parts.join(' ')}${WORKER_NOTE_BREAK}${task}` : task
 }
 
@@ -126,11 +131,15 @@ async function foundAbove(
 // A guard that cannot prove a read-only run safe refuses it; the string says why. It runs in the root
 // folder, where no project config applies: what it lists is the person's own, which is all a run with
 // its project config kept from loading has. A switch for a server that run lacks would stop it.
-async function readOnlyGuard($: Engine, adapter: Adapter): Promise<Readonly<Record<string, string>> | string | undefined> {
+async function readOnlyGuard(
+  $: Engine,
+  adapter: Adapter,
+  allowMcp: readonly string[],
+): Promise<Readonly<Record<string, string>> | string | undefined> {
   const guard = adapter.readOnlyGuard
   if (!guard) return undefined
   const listed = await $.process.run(guard.argv, { timeoutMs: 15_000, cwd: '/' }).catch(() => undefined)
-  return (listed?.exitCode === 0 ? guard.env(listed.stdout) : undefined) ?? guard.why
+  return (listed?.exitCode === 0 && !listed.isStdoutTruncated ? guard.env(listed.stdout, allowMcp) : undefined) ?? guard.why
 }
 
 // A step that runs nothing: the agent's last answer again, or that its run was cut off (a session sent to
@@ -306,8 +315,8 @@ async function prepare(
   record: AgentRecord,
   turn: Turn,
 ): Promise<Prepared | string> {
-  if (turn.parts && turn.parts.length > 1 && turn.parts.some((part) => hasFolderLine(part, adapter.name)))
-    return 'A folder: or writable: line needs a message of its own. Send these tasks separately.'
+  if (turn.parts && turn.parts.length > 1 && turn.parts.some((part) => hasPermissionLine(part, adapter.name)))
+    return 'A folder:, writable: or allow-mcp: line needs a message of its own. Send these tasks separately.'
   const asked = promptOf(turn.prompt, adapter)
   if (asked.help) {
     const help = helpOf(adapter, await cachedModels($, adapter), w.named.get(adapter.name))
@@ -387,7 +396,10 @@ async function prepare(
   // A folder that could not be checked counts as found.
   const projectConfigOff =
     project !== undefined && (await foundAbove($, project.folder, project.harmless, own, chosen.folder)) !== undefined
-  const listed = chosen.tools === 'read' ? await readOnlyGuard($, adapter) : undefined
+  const allowMcp = adapter.mcpApprovals ? (asked.allowMcp ?? []) : []
+  if (!adapter.mcpApprovals && asked.allowMcp?.length)
+    places.notes.push(`${adapter.name} runs without MCP, so fleet ignored the allow-mcp lines.`)
+  const listed = chosen.tools === 'read' ? await readOnlyGuard($, adapter, allowMcp) : undefined
   if (typeof listed === 'string') {
     const refused = `${adapter.name} cannot run read-only here: ${listed}. ${anyway}`
     return refused
@@ -407,6 +419,7 @@ async function prepare(
     onlyClaudeMd,
     projectConfigOff || (scoped && !!adapter.writableFolders),
     scoped,
+    allowMcp,
   )
   const ready = await relayReady(w, $, adapter, w.latest.has(adapter.name))
   if (typeof ready === 'string') return ready
@@ -426,6 +439,7 @@ async function prepare(
     installed: ready.installed,
     guard,
     writable: places.writable,
+    allowMcp,
     notes: places.notes,
     notice: record.rebuilt ? anyway : undefined,
   }
@@ -457,6 +471,7 @@ type Prepared = {
   mode: Mode
   installed: string | undefined
   guard: Readonly<Record<string, string>> | undefined
+  allowMcp: readonly string[]
   writable: readonly string[] // more folders this message may write, checked
   notes: readonly string[] // why a line of the message did nothing, said at the end of the answer as the relay's notices are
   notice: string | undefined // why fleet chose read-only when the person did not, said after the answer
@@ -473,14 +488,14 @@ async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGe
   const notices: string[] = []
   // An interrupted run is followed at once by its message, on the same session.
   for (;;) {
-    const { chosen: choice, prompt, mode, installed, guard, writable } = current
+    const { chosen: choice, prompt, mode, installed, guard, writable, allowMcp } = current
     notices.push(...current.notes)
     const models = choice.model ? await cachedModels($, adapter) : []
     const session = record.session
-    const inbox = await openInbox($, adapter.name, agentId, w.inboxes, writable.length > 0)
+    const inbox = await openInbox($, adapter.name, agentId, w.inboxes, writable.length > 0 || allowMcp.length > 0)
     // Check before cancelling. prepare checks again after the worker stops, in case a path changed.
     if (inbox)
-      inbox.checkFolders = async (text) => {
+      inbox.checkPermissions = async (text) => {
         const asked = promptOf(text, adapter)
         if (asked.error) return asked.error
         const readOnly = mode === 'plan' || (asked.tools ?? choice.tools) === readOnlyTools(adapter)
@@ -502,6 +517,7 @@ async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGe
       block,
       guard,
       writable,
+      allowMcp,
       // Saved the moment the harness issues it: a reload mid-run must not lose the session.
       save: async (id) => {
         if (id !== session) await updateRecord(w, $, agentId, { session: id })
@@ -516,7 +532,7 @@ async function* drive(w: World, $: Engine, d: Drive, initial: Prepared): AsyncGe
     // Ordinary interrupts are literal text, including on a failed relay's fallback. Only pi's
     // per-message tool gate reads its tools line. Keep the original model, guard and mode.
     const parts = result.nextParts ?? [result.next]
-    if (!choice.folder && !writable.length && !parts.some((part) => hasFolderLine(part, adapter.name))) {
+    if (!choice.folder && !writable.length && !allowMcp.length && !parts.some((part) => hasPermissionLine(part, adapter.name))) {
       const chosen =
         adapter.toolsPerMessage === undefined
           ? choice

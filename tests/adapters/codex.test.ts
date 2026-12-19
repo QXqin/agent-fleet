@@ -953,6 +953,7 @@ test('a provider name with characters a Codex config name lacks is refused, with
 
 test('an inherited relay environment never supplies roots, session, mode, config or inbox to codex', () => {
   const parent = {
+    RELAY_ALLOW_MCP: '["stale/tool"]',
     RELAY_ADD_DIRS: '["/stale"]',
     RELAY_SESSION: 'stale',
     RELAY_MODEL: 'stale',
@@ -969,6 +970,7 @@ test('an inherited relay environment never supplies roots, session, mode, config
   const base = { root: ROOT, installed: ENTRY, agentId: 'a1', mode: 'default' as const, choice: {}, prompt: 'go' }
   const clean = {
     RELAY_ADD_DIRS: '[]',
+    RELAY_ALLOW_MCP: '[]',
     RELAY_SESSION: '',
     RELAY_MODEL: '',
     RELAY_INBOX: '',
@@ -1002,4 +1004,41 @@ test('an inherited relay environment never supplies roots, session, mode, config
     RELAY_POLICY: 'deny',
     CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
   })
+})
+
+for (const mode of ['plan', 'default'] as const)
+  test(`${mode} read-only keeps only matching MCP servers for one message, including on resume`, async ($, on) => {
+    const spawns: Spawn[] = []
+    const servers = ['fixture', 'fixture-2', 'exact', 'exact-2', 'other']
+    arrange(on, spawns, undefined, { mode, mcp: { exitCode: 0, stdout: JSON.stringify(servers.map((name) => ({ name }))) } })
+    await $.turn.start({
+      turnId: 't1',
+      agentId: 'a1',
+      text: `${mode === 'plan' ? '' : 'tools: read\n'}allow-mcp: fixture*/lookup\nallow-mcp: exact/get\nfind`,
+    })
+    await runTurn($)
+    await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'look again' })
+    await runTurn($, { ...STEP, turnId: 't2', messageCount: 2 })
+    expect(spawns[0]?.env).toMatchObject({
+      RELAY_ALLOW_MCP: '["fixture*/lookup","exact/get"]',
+      RELAY_AGENT_MODE: 'read-only',
+      RELAY_POLICY: 'deny',
+    })
+    expect(JSON.parse(spawns[0]?.env?.CODEX_CONFIG ?? '{}')).toEqual({
+      mcp_servers: { 'exact-2': { enabled: false }, other: { enabled: false } },
+      features: { plugins: false },
+    })
+    expect(spawns[1]?.env).toMatchObject({ RELAY_SESSION: SID, RELAY_ALLOW_MCP: '[]', RELAY_AGENT_MODE: 'read-only' })
+    expect(Object.keys(JSON.parse(spawns[1]?.env?.CODEX_CONFIG ?? '{}').mcp_servers)).toEqual(servers)
+    expect(spawns[0]?.input).toContain('fixture*/lookup, exact/get')
+    expect(taskOf(spawns[0]?.input)).toBe('find')
+    expect(spawns[1]?.input).not.toContain('fixture*/lookup')
+  })
+
+test('a malformed allow-mcp line prevents launch and names the fix', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns)
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'allow-mcp: local/*\ngo' })
+  expect((await runTurn($)).result.answer).toContain('No tool was granted. Use one server/tool per line')
+  expect(spawns).toHaveLength(0)
 })

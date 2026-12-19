@@ -86,6 +86,7 @@ export type RunInput = {
   models?: readonly string[] // the harness's offered models, for a refused model's nearest
   did?: Activity // the turn's record of what the worker did, shared by the runs an interrupt restarts
   notices?: string[] // the turn's notices, shared the same way: a restart keeps the run's before it
+  allowMcp?: readonly string[]
   writable?: readonly string[] // more folders this run may write, checked (begin in turn.ts); choice.folder is where it works
   save(session: string): Promise<void>
 }
@@ -199,6 +200,9 @@ function take(s: RunState, c: Context, event: Norm): (TurnStepChunk | Mark)[] {
       s.unanswered.set(ask.id, requestOf(ask))
       return []
     }
+    case 'approved_mcp':
+      s.did.approvedMcp.push(event.name)
+      return []
     case 'denied':
       if (c.scoped) s.notices.push(SCOPED_DENIAL)
       s.denied.push(requestOf(event.ask))
@@ -290,6 +294,7 @@ export async function* run(
     did,
     notices,
     writable,
+    allowMcp,
   }: RunInput,
 ): AsyncGenerator<TurnStepChunk | Mark, RunResult> {
   // The agent list's row for this agent draws these words (the AgentRow hook in register.ts); an empty row
@@ -336,6 +341,7 @@ export async function* run(
       installed,
       autoProfile: w.autoProfile,
       resetWorkspace: w.records.get(agentId)?.hadWritable,
+      ...(allowMcp?.length ? { allowMcp } : {}),
       ...(writable?.length ? { writable } : {}),
     })
     if (gate && choice.tools === 'write') started = { ...started, input: `${await writeMarker(gate)}\n${started.input ?? ''}` }

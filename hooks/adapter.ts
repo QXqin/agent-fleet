@@ -56,7 +56,7 @@ export type Adapter = {
   // prove it, turn.ts refuses the run. env returns undefined when the output does not prove it.
   readonly readOnlyGuard?: {
     readonly argv: readonly string[]
-    env(stdout: string): Record<string, string> | undefined
+    env(stdout: string, allowMcp?: readonly string[]): Record<string, string> | undefined
     readonly why: string
   }
   // Runs behind relay/relay.mjs, which needs Node 22.18 or later. install: an ACP adapter fleet installs
@@ -84,15 +84,17 @@ export type Adapter = {
     autoProfile?: string // the codexAutoProfile setting, validated; undefined when empty
     gate?: string // a harness with toolsPerMessage: the file holding this run's gate key (hooks/gate.ts)
     resetWorkspace?: boolean // a previous turn named extra folders that the harness may restore
+    allowMcp?: readonly string[]
     writable?: readonly string[] // a harness with writableFolders: more folders this run may write, checked
   }): ProcessSpawnRequest
   // Put before the first prompt and refreshed for scope changes: how to behave in this harness's sandbox.
   // projectConfigOff: the run's project config is kept from loading (projectConfig). scoped: the run has a
-  // folder or writable line, so fleet refuses all permission requests.
+  // folder or writable line, so fleet refuses sandbox escalations.
   workerNote?(readOnly: boolean, projectConfigOff: boolean, scoped?: boolean): string
   // Whether its sandbox takes more writable folders (a writable line); a
   // harness without it ignores the line.
   readonly writableFolders?: true
+  readonly mcpApprovals?: true
   // A permission question fleet allows once itself, without asking the person; without it every question is asked.
   allowsUnasked?(ask: Ask): boolean
   // A parser per run: message boundaries can depend on earlier lines, and session is what the run asked to resume.
@@ -101,7 +103,7 @@ export type Adapter = {
   failure?(exit: ProcessSpawnResult, stderr: string): { message: string; sessionLost?: boolean } | undefined
 }
 
-export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'toolsPerMessage' | 'writableFolders'>
+export type PromptAdapter = Pick<Adapter, 'name' | 'thinking' | 'tools' | 'toolsPerMessage' | 'writableFolders' | 'mcpApprovals'>
 
 export const toolModes = (adapter: Pick<Adapter, 'tools'>): string[] => Object.keys(adapter.tools)
 // The read-only mode, which plan mode forces.

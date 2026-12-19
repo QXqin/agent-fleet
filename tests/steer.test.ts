@@ -552,3 +552,47 @@ test('a writable interrupt after an ordinary interrupt reopens with only the new
   expect(spawns[1]?.env).toMatchObject({ RELAY_SESSION: SID, RELAY_ADD_DIRS: '["/work/new"]', RELAY_POLICY: 'deny' })
   expect(taskOf(spawns[1]?.input)).toBe('edit')
 })
+
+for (const [first, replacement, expected] of [
+  ['allow-mcp: db/lookup\ngo', 'next', '[]'],
+  ['allow-mcp: db/lookup\ngo', 'allow-mcp: test*/read\nnext', '["test*/read"]'],
+  ['go', 'allow-mcp: db/lookup\nnext', '["db/lookup"]'],
+] as const)
+  test(`MCP grants on interrupt from ${JSON.stringify(first)} to ${JSON.stringify(replacement)}`, async ($, on) => {
+    const clock = mock.clock(on)
+    const spawns: Spawn[] = []
+    const writes: Write[] = []
+    bottom(on, writes)
+    on('session.messages', () => ({ value: [] }))
+    let release!: () => void
+    const sent = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    on('process.spawn', async function* (_, e) {
+      spawns.push({ argv: [...e.argv], input: e.input, env: e.env })
+      if (spawns.length === 1) {
+        const events = first === 'go' ? START : [...START, { relay: 'approved_mcp', name: 'db/lookup' }]
+        yield { stream: 'stdout' as const, text: `${events.map((x) => JSON.stringify(x)).join('\n')}\n` }
+        await sent
+        yield { stream: 'stdout' as const, text: '{"relay":"restart"}\n' }
+      } else yield* split(lines)
+      return { value: { code: 0, signal: null } }
+    })
+    await $.turn.start({ turnId: 't1', agentId: 'a1', text: first })
+    const pending = runTurn($)
+    await clock.settle()
+    const before = writes.length
+    for (const message of ['allow-mcp: db/lookup\nsteer', 'interrupt: allow-mcp: db/*\nnext', ...(first === 'go' ? [] : ['plain steer'])]) {
+      const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message, tool_use_id: 's' })
+      expect(reply.result).toMatchObject({ success: false })
+    }
+    expect(writes).toHaveLength(before)
+    const reply = await $.tool.call({ tool: 'SendMessage', to: 'a1', message: `interrupt: ${replacement}`, tool_use_id: 'i' })
+    expect(reply.result).toMatchObject({ success: true })
+    if (first === 'go') expect(JSON.parse(writes.at(-1)?.text ?? '{}')).toEqual({ interrupt: replacement, restart: true })
+    release()
+    const { result } = await pending
+    expect(spawns[1]?.env).toMatchObject({ RELAY_SESSION: SID, RELAY_ALLOW_MCP: expected, RELAY_POLICY: 'ask' })
+    expect(taskOf(spawns[1]?.input)).toBe('next')
+    if (first !== 'go') expect(result.answer).toContain('fleet automatically approved these MCP calls:\n- db/lookup')
+  })

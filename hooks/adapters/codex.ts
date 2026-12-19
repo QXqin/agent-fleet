@@ -2,6 +2,7 @@ import type { ModelReasoningEffort } from '@openai/codex-sdk'
 import type { Choice } from '../../types'
 import { relayEvents, sessionLost } from '../acp/events'
 import { isRecord } from '../acp/json'
+import { matchesMcp } from '../acp/mcp'
 import { type AcpMode, type AcpSpec, acpMode, acpStart } from '../acp/spec'
 import type { Adapter, Mode } from '../adapter'
 import { plainGitWrite } from './git-writes'
@@ -96,11 +97,11 @@ export const CODEX_WORKER_NOTE = [
 // Keep the task aligned with this turn's sandbox. The relay enforces the denial independently.
 export const CODEX_SCOPED_NOTE = [
   'For this message write only in the working folder and any extra folders declared for this message.',
-  'All permission requests are denied. Report blocked commands without retrying outside the sandbox.',
+  'Sandbox escalation requests are denied. Report blocked commands without retrying outside the sandbox.',
   'Do not run git add, git commit or any other git write. Leave .git alone. Claude will read the diff and commit.',
   REPORT_BLOCKS,
 ].join(' ')
-// A read-only run's requests are denied, so it reports what it could not do instead of asking.
+// Read-only runs report blocked commands instead of asking to leave the sandbox.
 export const CODEX_READ_ONLY_NOTE = [
   'This run is read-only: do not edit files.',
   'When the sandbox blocks a command, do not work around it by writing somewhere else; say what you could not do.',
@@ -174,17 +175,21 @@ export const codex = {
     env: untrusted,
   },
   // MCP servers run outside Codex's sandbox (openai/codex#7635), so a read-only run lists them and
-  // switches each off, with plugins, in the session config codex-acp merges (CODEX_CONFIG).
+  // switches off unlisted servers and plugins, in the session config codex-acp merges (CODEX_CONFIG).
   readOnlyGuard: {
     argv: ['codex', 'mcp', 'list', '--json', '--disable', 'plugins'],
     why: 'the MCP servers it would run outside its sandbox could not all be listed and switched off',
-    env: (stdout) => {
+    env: (stdout, allowMcp: readonly string[] = []) => {
       try {
         const parsed: unknown = JSON.parse(stdout)
         if (!Array.isArray(parsed)) return undefined
-        const names = parsed.map((server: unknown) => (isRecord(server) && typeof server.name === 'string' ? server.name : undefined))
-        if (names.some((name) => name === undefined)) return undefined
-        const servers = Object.fromEntries(names.map((name) => [name, { enabled: false }]))
+        // Leave matching entries alone, including any disabled by the owner.
+        const disabled: string[] = []
+        for (const server of parsed) {
+          if (!isRecord(server) || typeof server.name !== 'string' || !server.name) return undefined
+          if (!matchesMcp(allowMcp, server.name)) disabled.push(server.name)
+        }
+        const servers = Object.fromEntries(disabled.map((name) => [name, { enabled: false }]))
         return { CODEX_CONFIG: JSON.stringify({ mcp_servers: servers, features: { plugins: false } }) }
       } catch {
         return undefined
@@ -192,7 +197,8 @@ export const codex = {
     },
   },
   writableFolders: true,
-  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable, resetWorkspace }) => {
+  mcpApprovals: true,
+  start: ({ choice, prompt, session, root, inbox, guard, mode, installed, autoProfile, writable, allowMcp, resetWorkspace }) => {
     // A profile can approve before the relay sees a request. Use workspace-write and deny at the
     // relay in every mode, keeping the stricter read-only mode when it applies.
     const scoped = choice.folder !== undefined || !!writable?.length
@@ -218,6 +224,7 @@ export const codex = {
       ...(provider ? {} : { model: id }),
       thinking: choice.thinking,
       command: ['node', installed],
+      allowMcp,
       // codex-acp trusts cwd and every additional directory, even on resume. Override the whole table.
       env: {
         ...env,

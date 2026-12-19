@@ -274,6 +274,8 @@ export function relayEvents(): (line: string) => Norm[] {
         const asked = ask(e)
         return asked ? [{ k: 'ask', ask: asked }] : []
       }
+      case 'approved_mcp':
+        return live && typeof e.name === 'string' ? [{ k: 'approved_mcp', name: e.name }] : []
       case 'denied': {
         const denied = ask(e)
         return denied ? [{ k: 'denied', ask: denied }] : []

@@ -445,7 +445,7 @@ test('help and description say codex steers mid-run and takes interrupt:', () =>
 
 test('the help says how long each line holds, for pi and for codex, with no line contradicting another', () => {
   expect(helpOf(pi, [])).toContain(
-    "model and thinking hold for this agent's later messages until a new line replaces them; folder holds for all of them; brief and writable hold for their own message only; tools holds for its own message only, a running steer or interrupt included, from the moment the message reaches the worker: one without tools: write stops every tool call that has not started.",
+    "model and thinking hold for this agent's later messages until a new line replaces them; folder holds for all of them; brief, writable and allow-mcp hold for their own message only; tools holds for its own message only, a running steer or interrupt included, from the moment the message reaches the worker: one without tools: write stops every tool call that has not started.",
   )
   expect(helpOf(codex, [])).toContain("tools holds for this agent's later messages too.")
   expect(helpOf(pi, [])).not.toContain('Each holds for')
@@ -692,3 +692,14 @@ test('a brief that grows past the cap after its stat is refused by the bytes rea
     `Invalid codex prompt line "brief: /briefs/growing.md": it is larger than ${BRIEF_BYTES} bytes; a brief is at most ${BRIEF_BYTES}.`,
   )
 })
+
+for (const adapter of [codex, pi])
+  test(`${adapter.name} parses repeated allow-mcp lines and rejects ambiguous server or tool names`, () => {
+    expect(promptOf(`allow-mcp: fixture*/lookup\r\n${adapter.name}-allow-mcp: db-2/get_one\nlook`, adapter)).toEqual({
+      prompt: 'look',
+      allowMcp: ['fixture*/lookup', 'db-2/get_one'],
+    })
+    expect(promptOf('look\nallow-mcp: a/b', adapter)).toEqual({ prompt: 'look\nallow-mcp: a/b' })
+    for (const bad of ['', 'a', '/read', 'a/', '*/read', 'a*b/read', 'a**/read', 'a/*', 'a/read*', 'a/b/c', 'a/b c/d', 'a/b,c/d', 'a /b'])
+      expect(promptOf(`allow-mcp: ${bad}\nlook`, adapter).error).toContain('Use one server/tool per line')
+  })

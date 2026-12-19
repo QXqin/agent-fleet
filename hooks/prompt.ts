@@ -1,3 +1,4 @@
+import { MCP_GRANT } from './acp/mcp'
 import {
   type HelpAdapter,
   type ModelSize,
@@ -19,12 +20,13 @@ const VALUE = {
   brief: /^\S+$/,
   folder: /^\S+$/,
   writable: /^\S+$/,
+  'allow-mcp': MCP_GRANT,
 }
 type PromptKey = keyof typeof VALUE
 const PATH_KEYS = ['brief', 'folder', 'writable']
-const KEYS = 'model, tools, thinking, brief, folder and writable'
-const NEUTRAL_LINE = /^(model|tools|thinking|brief|folder|writable):[ \t]*(.*?)[ \t]*$/
-const ALIAS_LINE = /^([A-Za-z]+)-([A-Za-z]+):[ \t]*(.*?)[ \t]*$/
+const KEYS = 'model, tools, thinking, brief, folder, writable and allow-mcp'
+const NEUTRAL_LINE = /^(model|tools|thinking|brief|folder|writable|allow-mcp):[ \t]*(.*?)[ \t]*$/
+const ALIAS_LINE = /^([A-Za-z]+)-([A-Za-z]+|allow-mcp):[ \t]*(.*?)[ \t]*$/
 // An absolute path: from the root, or from a Windows drive (C:/briefs/a.md, C:\briefs\a.md). A drive
 // path is absolute only on Windows; briefOf in turn.ts, which knows the platform, refuses it elsewhere.
 const DRIVE = /^[A-Za-z]:[\\/]/
@@ -40,6 +42,7 @@ export type PromptSpec = {
   brief?: string // an absolute path whose text goes before this message's prompt; never kept for follow-ups
   folder?: string // an absolute path: the folder the harness works in, kept for follow-ups
   writable?: string[] // absolute paths the harness may also write, for this message only; one per line
+  allowMcp?: string[] // per-message server/tool grants, never part of Choice
   help?: boolean
   error?: string
 }
@@ -102,12 +105,12 @@ function isHeader(line: string, adapter: Pick<PromptAdapter, 'name'>): boolean {
   return ALIAS_LINE.exec(line)?.[1] === adapter.name
 }
 
-// Check even malformed directory lines, but never interpret a line in the task body as an option.
-export function hasFolderLine(text: string, name: string): boolean {
+// Check even malformed permission lines, but never interpret a line in the task body as an option.
+export function hasPermissionLine(text: string, name: string): boolean {
   for (const line of text.trimStart().split(/\r?\n/)) {
     if (!isHeader(line, { name })) break
     const key = NEUTRAL_LINE.exec(line)?.[1] ?? ALIAS_LINE.exec(line)?.[2]?.toLowerCase()
-    if (key === 'folder' || key === 'writable') return true
+    if (key === 'folder' || key === 'writable' || key === 'allow-mcp') return true
   }
   return false
 }
@@ -134,6 +137,15 @@ export function promptOf(text: string, adapter: PromptAdapter): PromptSpec {
     const bad = (why: string) => ({ prompt: text, error: `Invalid ${adapter.name} prompt line ${JSON.stringify(line)}: ${why}` })
     if (!(key in VALUE))
       return bad(`unknown key; known keys are ${KEYS} (or the same with ${adapter.name}- before them, such as ${adapter.name}-model).`)
+    if (key === 'allow-mcp') {
+      if (!MCP_GRANT.test(value))
+        return bad(
+          'No tool was granted. Use one server/tool per line with letters, digits, _, . or -. Only a nonempty server prefix can end in *, as in tavily*/tavily_search.',
+        )
+      asked.allowMcp ??= []
+      asked.allowMcp.push(value)
+      continue
+    }
     if (!VALUE[key as PromptKey].test(value))
       return bad(PATH_KEYS.includes(key) ? 'expected one absolute path with no spaces.' : 'expected one whitespace-free value.')
     if (PATH_KEYS.includes(key) && !isAbsolutePath(value))
@@ -188,7 +200,7 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   const more = models.length > shown.length ? ` and ${models.length - shown.length} more` : ''
   const offered = shown.length > 0 ? ` ${name} offers ${shown.join(', ')}${more}.` : ''
   const lines = [
-    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; folder holds for all of them; brief and writable hold for their own message only; ${
+    `${name} prompt lines: put them at the top of the prompt, one per line, before the task. model and thinking hold for this agent's later messages until a new line replaces them; folder holds for all of them; brief, writable and allow-mcp hold for their own message only; ${
       readOnlyByDefault(adapter)
         ? 'tools holds for its own message only, a running steer or interrupt included, from the moment the message reaches the worker: one without tools: write stops every tool call that has not started'
         : "tools holds for this agent's later messages too"
@@ -214,18 +226,26 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   )
   lines.push(
     adapter.writableFolders
-      ? 'writable: <path>    one absolute path with no spaces per line. Repeat on each follow-up or interrupt: that needs it. Ignored on read-only runs. With a folder or active writable line fleet denies every permission request without a dialog. Read the diff and commit yourself. Only MCP tools Codex runs without approval can work here or in bypass mode.'
+      ? 'writable: <path>    one absolute path with no spaces per line. Repeat on each follow-up or interrupt: that needs it. Ignored on read-only runs. With a folder or active writable line fleet denies sandbox escalations without a dialog. Read the diff and commit yourself.'
       : `writable:           ignored: ${name} has no sandbox, so with tools: write it can already write wherever your account can.`,
   )
   const tier = adapter.tiers?.default
+  lines.push(
+    adapter.mcpApprovals
+      ? 'allow-mcp: <server>/<tool>    only for trusted read-only tools. Repeat per tool and per message. A trailing * matches a server prefix. fleet approves each matching call once without checking arguments. Read-only runs keep only matching servers.'
+      : 'allow-mcp:          ignored because this worker runs without MCP.',
+  )
   const fileDefault = named?.default ? `the model file's default, ${named.default}, then ` : ''
   lines.push(
     `Model precedence: a model line, then ${fileDefault}${tier ? `the newest listed ${tier} model, then ` : ''}${name}'s own default.`,
   )
   if (hasNames(named)) lines.push("A model line's name from the model file wins over a tier word, which wins over a model id.")
   lines.push('A message to a running agent reaches it at its next step; a message to an idle agent is a follow-up.')
-  lines.push('A message starting interrupt: stops the current step and runs at once. Send folder options separately, never in a steer.')
-  if (adapter.writableFolders) lines.push('While extra folders are writable, use interrupt: or wait for a follow-up instead of steering.')
+  lines.push(
+    'A message starting interrupt: stops the current step and runs at once. Send folder and allow-mcp options separately, never in a steer.',
+  )
+  if (adapter.writableFolders)
+    lines.push('While extra folders are writable or MCP grants are active, use interrupt: or wait for a follow-up instead of steering.')
   lines.push(`A genuine answer ends with — answered by ${name}, <model>. Example:`)
   if (models[0]) lines.push(`model: ${models[0]}`)
   lines.push(`tools: ${toolModes(adapter)[0]}`)

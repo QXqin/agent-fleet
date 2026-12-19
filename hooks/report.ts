@@ -11,6 +11,7 @@ export type Finished = { signed: string; usage: TurnUsage | null; chunks: TurnSt
 // for a harness whose usage events count each call.
 export type Activity = {
   readonly changed: Set<string>
+  readonly approvedMcp: string[]
   readonly commands: string[]
   fetched: number
   readonly tokens: Totals
@@ -19,6 +20,7 @@ export type Activity = {
 
 export const noActivity = (): Activity => ({
   changed: new Set(),
+  approvedMcp: [],
   commands: [],
   fetched: 0,
   tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
@@ -129,6 +131,11 @@ export function finish(args: {
     const partial = report.trim()
     report = partial ? `${partial}\n\n${refused}` : refused
     say(`\n\n${refused}`)
+  }
+  if (args.did.approvedMcp.length) {
+    const approved = `fleet automatically approved these MCP calls:\n${args.did.approvedMcp.map((name) => `- ${name}`).join('\n')}`
+    report = report.trim() ? `${report.trim()}\n\n${approved}` : approved
+    say(`\n\n${approved}`)
   }
   const activity = activityText(args.did)
   if (activity) {
