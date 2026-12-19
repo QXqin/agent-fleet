@@ -388,15 +388,18 @@ async function prepare(
       : perMessage
         ? { ...merged, tools: messagesTools(adapter, turn.parts ?? [turn.prompt]) }
         : merged
-  const project = chosen.tools === 'read' ? adapter.projectConfig : undefined
+  const allowMcp = adapter.mcpApprovals ? (asked.allowMcp ?? []) : []
+  if (!adapter.mcpApprovals && asked.allowMcp?.length)
+    places.notes.push(`${adapter.name} runs without MCP, so fleet ignored the allow-mcp lines.`)
+  const scoped = chosen.folder !== undefined || places.writable.length > 0
+  // Codex always filters project config for folder restrictions and MCP grants, even on resume.
+  const filtered = (scoped && !!adapter.writableFolders) || allowMcp.length > 0
+  const project = chosen.tools === 'read' && !filtered ? adapter.projectConfig : undefined
   const ownHome = project?.own ? (await $.env.get('HOME')) || (await $.env.get('USERPROFILE')) : undefined
   const own = ownHome ? (await $.fs.stat(`${ownHome}/${project?.folder}`, { resolve: true }).catch(() => undefined))?.realPath : undefined
   // A folder that could not be checked counts as found.
   const projectConfigOff =
     project !== undefined && (await foundAbove($, project.folder, project.harmless, own, chosen.folder)) !== undefined
-  const allowMcp = adapter.mcpApprovals ? (asked.allowMcp ?? []) : []
-  if (!adapter.mcpApprovals && asked.allowMcp?.length)
-    places.notes.push(`${adapter.name} runs without MCP, so fleet ignored the allow-mcp lines.`)
   const listed = chosen.tools === 'read' ? await readOnlyGuard($, adapter, allowMcp) : undefined
   if (typeof listed === 'string') {
     const refused = `${adapter.name} cannot run read-only here: ${listed}. ${anyway}`
@@ -407,15 +410,14 @@ async function prepare(
   const present = async (file: string) =>
     (await $.fs.stat(chosen.folder ? `${chosen.folder}/${file}` : file).catch(() => undefined)) !== undefined
   const onlyClaudeMd = newSession && (await present('CLAUDE.md')) && !(await present('AGENTS.md'))
-  const scoped = chosen.folder !== undefined || places.writable.length > 0
-  const refresh = scoped || !!record.scoped
+  const refresh = scoped || !!record.scoped || allowMcp.length > 0
   const prompt = notedPrompt(
     adapter,
     task,
     newSession || refresh,
     chosen.tools === 'read',
     onlyClaudeMd,
-    projectConfigOff || (scoped && !!adapter.writableFolders),
+    projectConfigOff || filtered,
     scoped,
     allowMcp,
   )

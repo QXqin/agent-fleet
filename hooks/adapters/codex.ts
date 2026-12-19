@@ -166,8 +166,7 @@ export const codex = {
   },
   // codex-acp trusts the working folder, overriding any config (hard-coded in its createSessionConfig),
   // so codex would load a project's .codex/config.toml, whose MCP servers, hooks and exec policies run
-  // outside the sandbox. Under one, a read-only run reaches codex through relay/codex-untrusted.mjs,
-  // which marks the folder untrusted, and codex leaves the project's config switched off.
+  // outside the sandbox. Read-only runs under one, scoped runs and MCP grants use the trust filter.
   projectConfig: {
     folder: '.codex',
     harmless: [],
@@ -212,7 +211,9 @@ export const codex = {
     const { provider, id } = chosen
     const env = sessionConfig(readOnly ? guard : undefined, provider, id)
     const workspace = scoped || resetWorkspace
-    const trustOff = scoped || !!guard?.CODEX_PATH
+    // A project can supply a matching server or override the user's, even for an exact grant.
+    // Suppress project trust independently of the workspace roots and the ask/deny policy.
+    const trustOff = scoped || !!allowMcp?.length || !!guard?.CODEX_PATH
     return acpStart(spec, {
       root,
       prompt,
@@ -228,7 +229,7 @@ export const codex = {
       // codex-acp trusts cwd and every additional directory, even on resume. Override the whole table.
       env: {
         ...env,
-        ...(workspace ? untrusted(root) : {}),
+        ...(workspace || trustOff ? untrusted(root) : {}),
         FLEET_WORKSPACE: workspace ? (trustOff ? 'untrusted' : 'reset') : '',
       },
       // A read-only run writes nowhere: begin drops the lines, and this keeps it so.

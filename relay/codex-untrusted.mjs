@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs codex in place of codex itself (codex-acp's CODEX_PATH) for a folder or writable run, or a read-only run under project
+// Runs codex in place of codex itself (codex-acp's CODEX_PATH) for folder, writable or allow-mcp runs, or a read-only run under project
 // Codex config. codex-acp marks the working folder trusted in each thread's config; this marks it, and
 // every folder above it, untrusted instead, so codex leaves each project .codex folder's config, hooks
 // and exec policies switched off. Codex then also skips the project's AGENTS.md files.

@@ -632,6 +632,49 @@ test("a writable run under a project's .codex folder runs the person's codex, wh
   expect(spawns[0]?.input).toBe(`${CODEX_WORKER_NOTE}${WORKER_NOTE_BREAK}go`)
 })
 
+test('a writable MCP grant keeps a matching project server out on start and resume without changing the ask policy', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns, undefined, { projectCodex: true })
+  const grant = 'allow-mcp: tavily*/tavily_search\nsearch'
+  for (const [i, text] of [grant, 'no grant', grant].entries()) {
+    const turnId = `t${i}`
+    await $.turn.start({ turnId, agentId: 'a1', text })
+    await runTurn($, { ...STEP, turnId, messageCount: i + 1 })
+  }
+  for (const spawn of [spawns[0], spawns[2]]) {
+    expect(spawn?.env).toMatchObject({
+      CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
+      FLEET_WORKSPACE: '',
+      RELAY_ALLOW_MCP: '["tavily*/tavily_search"]',
+      RELAY_AGENT_MODE: 'workspace-write',
+      RELAY_POLICY: 'ask',
+    })
+    expect(spawn?.input).toContain(CODEX_PROJECT_CONFIG_OFF_NOTE)
+    expect(spawn?.input).not.toContain('Sandbox escalation requests are denied')
+    expect(taskOf(spawn?.input)).toBe('search')
+  }
+  expect(spawns[2]?.env?.RELAY_SESSION).toBe(SID)
+  expect(spawns[1]?.env).toMatchObject({ CODEX_PATH: 'codex', RELAY_ALLOW_MCP: '[]' })
+  expect(spawns[1]?.input).not.toContain(CODEX_PROJECT_CONFIG_OFF_NOTE)
+})
+
+test('an MCP grant still marks the project untrusted while resetting earlier writable roots', async ($, on) => {
+  const spawns: Spawn[] = []
+  arrange(on, spawns)
+  await $.turn.start({ turnId: 't1', agentId: 'a1', text: 'writable: /work/extra\nwrite' })
+  await runTurn($)
+  await $.turn.start({ turnId: 't2', agentId: 'a1', text: 'allow-mcp: local/lookup\nlook' })
+  await runTurn($, { ...STEP, turnId: 't2', messageCount: 2 })
+  expect(spawns[1]?.env).toMatchObject({
+    CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
+    RELAY_SESSION: SID,
+    FLEET_WORKSPACE: 'untrusted',
+    RELAY_ADD_DIRS: '[]',
+    RELAY_POLICY: 'ask',
+  })
+  expect(spawns[1]?.input).toContain(CODEX_PROJECT_CONFIG_OFF_NOTE)
+})
+
 test("a read-only run with no project .codex folder runs the person's codex, which loads AGENTS.md", async ($, on) => {
   const spawns: Spawn[] = []
   arrange(on, spawns)
@@ -1023,6 +1066,7 @@ for (const mode of ['plan', 'default'] as const)
       RELAY_ALLOW_MCP: '["fixture*/lookup","exact/get"]',
       RELAY_AGENT_MODE: 'read-only',
       RELAY_POLICY: 'deny',
+      CODEX_PATH: `${ROOT}/relay/codex-untrusted.mjs`,
     })
     expect(JSON.parse(spawns[0]?.env?.CODEX_CONFIG ?? '{}')).toEqual({
       mcp_servers: { 'exact-2': { enabled: false }, other: { enabled: false } },
@@ -1031,6 +1075,7 @@ for (const mode of ['plan', 'default'] as const)
     expect(spawns[1]?.env).toMatchObject({ RELAY_SESSION: SID, RELAY_ALLOW_MCP: '[]', RELAY_AGENT_MODE: 'read-only' })
     expect(Object.keys(JSON.parse(spawns[1]?.env?.CODEX_CONFIG ?? '{}').mcp_servers)).toEqual(servers)
     expect(spawns[0]?.input).toContain('fixture*/lookup, exact/get')
+    expect(spawns[0]?.input).toContain(CODEX_PROJECT_CONFIG_OFF_NOTE)
     expect(taskOf(spawns[0]?.input)).toBe('find')
     expect(spawns[1]?.input).not.toContain('fixture*/lookup')
   })
