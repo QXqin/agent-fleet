@@ -210,11 +210,11 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
     `brief: <path>       an absolute path, with no spaces, to a text file of at most ${BRIEF_BYTES} bytes, put before this message's task; it does not carry over to follow-ups.`,
   )
   lines.push(
-    `folder: <path>      an absolute path, with no spaces, to the folder ${name} works in, in place of this session's; set on the agent's first message, kept for its follow-ups, and not changed later. Not inside a .git folder.`,
+    `folder: <path>      an absolute path, with no spaces, to the folder ${name} works in. The first message fixes the folder even if it omits this line. fleet refuses paths inside .git, nested repositories and incomplete checks.`,
   )
   lines.push(
     adapter.writableFolders
-      ? `writable: <path>    an absolute path, with no spaces, to one more folder ${name} may write, its .git kept read-only; one line per folder, for this message only, and ignored when the message is read-only. With a folder or writable line fleet refuses every git request, git add and git commit included: committing stays with you.`
+      ? 'writable: <path>    one absolute path with no spaces per line. Repeat on each follow-up or interrupt: that needs it. Ignored on read-only runs. With a folder or active writable line fleet denies every permission request without a dialog. Read the diff and commit yourself. Only MCP tools Codex runs without approval can work here or in bypass mode.'
       : `writable:           ignored: ${name} has no sandbox, so with tools: write it can already write wherever your account can.`,
   )
   const tier = adapter.tiers?.default
@@ -224,7 +224,8 @@ export function helpOf(adapter: HelpAdapter, models: readonly string[], named?: 
   )
   if (hasNames(named)) lines.push("A model line's name from the model file wins over a tier word, which wins over a model id.")
   lines.push('A message to a running agent reaches it at its next step; a message to an idle agent is a follow-up.')
-  lines.push('A message starting interrupt: stops the current step and runs at once.')
+  lines.push('A message starting interrupt: stops the current step and runs at once. Send folder options separately, never in a steer.')
+  if (adapter.writableFolders) lines.push('While extra folders are writable, use interrupt: or wait for a follow-up instead of steering.')
   lines.push(`A genuine answer ends with — answered by ${name}, <model>. Example:`)
   if (models[0]) lines.push(`model: ${models[0]}`)
   lines.push(`tools: ${toolModes(adapter)[0]}`)

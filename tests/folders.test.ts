@@ -66,8 +66,10 @@ test('folder and writable lines are absolute paths; writable lines add up, one f
 test('the help says how long folder and writable lines hold, and that pi has no writable folders', () => {
   const help = helpOf(codex, [])
   expect(help).toContain('folder holds for all of them; brief and writable hold for their own message only')
-  expect(help).toContain('its .git kept read-only; one line per folder, for this message only')
-  expect(help).toContain('With a folder or writable line fleet refuses every git request, git add and git commit included')
+  expect(help).toContain('Repeat on each follow-up or interrupt: that needs it')
+  expect(help).toContain('fleet denies every permission request without a dialog')
+  expect(help).toContain('Only MCP tools Codex runs without approval')
+  expect(help).toContain('While extra folders are writable')
   expect(helpOf(pi, [])).toContain('writable:           ignored: pi has no sandbox')
 })
 

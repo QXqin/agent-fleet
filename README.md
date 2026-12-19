@@ -49,7 +49,7 @@ Use a fleet:codex agent with tools: read to summarize this project's README.md i
 | Writable: `tools: write` | Edits inside the project folder, in Codex's sandbox. Asks you in a Claude Code dialog before it does more; in bypass or don't-ask mode, denies it without a dialog | Edits files and runs commands as you, and never asks |
 
 - Your prompts and the files a worker reads go to that worker's model provider.
-- In Claude Code's default permission mode, fleet allows a plain `git add` or `git commit` from Codex without a dialog. In bypass mode Codex cannot commit: its sandbox keeps `.git` read-only and the request is denied.
+- With `folder:` or an active `writable:`, fleet denies all Codex permission requests without a dialog, as it does in bypass mode. Read the diff and commit yourself. In ordinary default-mode runs fleet still allows a plain `git add` or `git commit` without a dialog. See [Permissions](docs/permissions.md) for MCP approvals and sandbox limits.
 - Claude Code's bypass mode lets Claude's own tools run unasked; it never lets a Codex worker out of its sandbox.
 - With no model line Codex runs the newest `sol` model it lists. To run another model by default, such as `gpt-6.3-astra`, name it as the default in the [model file](docs/model-file.md#a-default-model).
 - [docs/permissions.md](docs/permissions.md) covers each permission mode, auto mode, and the limits of a read-only run.
